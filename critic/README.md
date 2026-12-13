@@ -1,5 +1,7 @@
 # 独立 Critic 的运行方式
 
+[LangChain 入口](harness.py) · [多作品工具](screening.py) · [开放评审调用](../experiments/critic_006/run.py) · [离线测试](../tests/test_critic_harness.py)
+
 VideoMakeAgent 的创作与导演继续使用现有宿主。仅在独立 Critic 中使用 [LangChain](https://docs.langchain.com/oss/python/langchain/overview) 驱动模型与[工具](https://docs.langchain.com/oss/python/langchain/tools)循环。[LangGraph](https://docs.langchain.com/oss/python/langgraph/overview) 在此循环内管理状态。每次调用创建一个全新的进程内检查点容器和线程 ID，结束即释放。尚未做跨进程续跑，也没有将整部视频的创作流程固定成一张图。
 
 ```python
@@ -7,13 +9,15 @@ from critic.harness import review
 
 messages = review(
     model, "cut.mp4", "drawn.json",
-    "核验画面是否说清了关键条件。说明证据、修改建议及代价。",
+    "请独立评审这部作品。用户偏好是作品面向观众，优先整体质量、艺术表现与创意，阅读体验其次。",
     overview=[0.1, 2.9],
 )
 print(messages[-1].content)
 ```
 
 由调用方提供支持图像和工具消息的 LangChain 聊天模型，指定恒定帧率视频、匹配该视频的[文字记录](../docs/TEXT_REVIEW.md)和概览秒数。两个可用动作分别为按关键词查画面文字的 `find_screen_text(query)`，以及按秒看一帧的 `inspect_frame(second)`。模型不能通过这两个接口指定文件路径。原有制作侧来源查询仍可用，独立审片默认不载入它。作品数据、评语和检查点不跨轮共享。
+
+多片评审使用 `run_agent(model, content, media_tools(films))`。每部作品绑定匿名编号、视频和查询函数。新片可用 `Film(video, make_screen_lookup(drawn, video=video))`，旧片可用 `legacy_film(video, index)`。可用动作包括复看单帧、均匀抽取区间六帧和查询文字。模型可直接作答。
 
 ## 本机验证
 

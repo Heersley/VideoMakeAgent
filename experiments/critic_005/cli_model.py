@@ -14,6 +14,7 @@ from experiments.critic_001.review import command, invoke
 
 class CliModel(BaseChatModel):
     work: Path
+    action_budget: int = 5
 
     @property
     def _llm_type(self):
@@ -21,6 +22,12 @@ class CliModel(BaseChatModel):
 
     def bind_tools(self, tools, **kwargs):
         return self.bind(schemas=[convert_to_openai_tool(t)["function"] for t in tools])
+
+    def protocol(self, remaining):
+        return ('禁止调用宿主工具、访问文件或委派。只返回一行 JSON。'
+                '输出 {"final":"中文评审意见"}，或在有可用动作时返回 '
+                '{"action":"动作名","args":{参数名:参数值}}。'
+                f'剩余动作上限 {remaining}。\n')
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         root = self.work / uuid4().hex[:12]
@@ -47,12 +54,8 @@ class CliModel(BaseChatModel):
             history.append(dict(role=m.type, content=content, calls=getattr(m, "tool_calls", []),
                                 name=m.name))
         data = {"available_actions": kwargs["schemas"], "history": history}
-        prompt = ('请作为独立视觉推理步骤，依据下方历史决定下一步。禁止调用宿主工具、访问文件或委派。'
-                  '仅返回一行合法 JSON，不要代码围栏。若需要更多证据，返回 '
-                  '{"action":"可用动作名","args":{参数名:参数值}}，由外层执行。'
-                  '若证据已足够或无法再查，返回 {"final":"中文评审意见，限180字"}。'
-                  '每次只选一个动作，最多五次，已有结果不要重复请求。\n'
-                  + json.dumps(data, ensure_ascii=False))
+        remaining = self.action_budget - sum(len(item["calls"]) for item in history)
+        prompt = self.protocol(remaining) + json.dumps(data, ensure_ascii=False)
         result = root / "response"
         invoke(command(packet, images), prompt.encode(), result)
         info = json.loads((result / "run.json").read_bytes())

@@ -12,12 +12,21 @@ if HAS_CHAIN:
     from langchain_core.messages import AIMessage
     from PIL import ImageFont
 
-    from critic.harness import frame_blocks, review
+    from critic.harness import ROLE, frame_blocks, review, run_agent
+    from critic.screening import Film, legacy_film, media_tools
     from experiments.critic_005.run import render
+    from experiments.critic_006.run import TASK, overview
+    from tools.render_text import make_screen_lookup
 
     class RecordedModel(FakeMessagesListChatModel):
         def bind_tools(self, tools, **kwargs):
             if {t.name for t in tools} != {"find_screen_text", "inspect_frame"}:
+                raise AssertionError("unexpected tools")
+            return self
+
+    class OpenModel(FakeMessagesListChatModel):
+        def bind_tools(self, tools, **kwargs):
+            if {t.name for t in tools} != {"find_screen_text", "inspect_frame", "inspect_clip"}:
                 raise AssertionError("unexpected tools")
             return self
 
@@ -65,3 +74,44 @@ class HarnessTest(unittest.TestCase):
             for i in ("1", "2")])
         with self.assertRaises(ToolCallLimitExceededError):
             review(model, self.video, self.drawn, "check", [0.1], limit=1)
+
+    def test_open_review_can_end_immediately(self):
+        film = Film(self.video, make_screen_lookup(self.drawn, video=self.video))
+        films = {"A": film, "B": film}
+        blocks = overview(films)
+        self.assertEqual(len(blocks), 7)
+        self.assertEqual(blocks[0]["text"], TASK)
+        self.assertNotRegex(ROLE + TASK, "利率|补字|遮挡|查询|复看|斜率|树木|第一版|第二版")
+        model = OpenModel(responses=[AIMessage(content="complete")])
+        messages = run_agent(model, blocks, media_tools(films))
+        self.assertEqual([m.type for m in messages], ["human", "ai"])
+
+    def test_clip_tool_and_boundaries(self):
+        tools = media_tools({"A": Film(self.video, make_screen_lookup(self.drawn, video=self.video))})
+        model = OpenModel(responses=[
+            AIMessage(content="", tool_calls=[dict(name="inspect_clip",
+                      args={"film": "A", "start": 0, "end": 3}, id="1")]),
+            AIMessage(content="complete")])
+        messages = run_agent(model, [{"type": "text", "text": TASK}], tools)
+        frames = messages[2].content
+        self.assertEqual(sum(p["type"] == "image_url" for p in frames), 6)
+        self.assertIn("2.5000", frames[-2]["text"])
+        frame, clip, search = tools
+        self.assertEqual(len(clip("A", 0, 3.01)), 1)
+        self.assertEqual(len(frame("../clip.mp4", 1)), 1)
+        self.assertIn("error", search("B", "%"))
+        self.assertEqual(search("A", "%")["total"], 1)
+
+    def test_legacy_lookup_filters_and_rejects_stale_video(self):
+        index = self.folder / "ocr.json"
+        data = {"video_sha256": json.loads(self.drawn.read_bytes())["video_sha256"],
+                "samples": [{"second": 1.5, "lines": ["速 度", "other"], "notes": "hidden"}]}
+        index.write_text(json.dumps(data))
+        film = legacy_film(self.video, index)
+        search = media_tools({"A": film})[-1]
+        self.assertEqual(search("A", "速度")["matches"], [{"second": 1.5, "text": "速 度"}])
+        self.assertIn("error", search("A", " "))
+        data["video_sha256"] = "wrong"
+        index.write_text(json.dumps(data))
+        with self.assertRaises(ValueError):
+            legacy_film(self.video, index)

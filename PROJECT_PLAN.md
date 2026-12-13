@@ -1,6 +1,6 @@
 # VideoMakeAgent 项目计划
 
-> **当前进展 · 2026-12-13**　已完成 [001](experiments/critic_001/REPORT.md) 和 [002–004 的视觉实验](experiments/critic_002_004/REPORT.md)。以下保留初始实验设计，后续创作遵循[面向观众的审片原则](docs/CREATIVE_DIRECTION.md)。历史提示中的“交给用户”仅用于原实验复现。
+> **当前目标 · 2026-12-13**　独立 Critic 使用[专用 LangChain Harness](critic/README.md)，其他角色沿用成熟宿主。只以[用户明确的偏好](docs/CREATIVE_DIRECTION.md)引导开放审片。研究专用工具能否让 Critic 获得更可靠的判断依据，保留其可能没有帮助的结果。独立能力验证后再开展导演协作。以下保留初始实验设计，历史提示仅用于复现。
 
 2026-12-13 · 讨论稿 · 面向新工作区
 

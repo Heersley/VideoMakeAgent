@@ -41,7 +41,7 @@ flowchart LR
 
 这些结果来自同一对作品。连续运动、真实声音、改片效果和观众反应都还有待检验。
 
-独立 Critic 采用 LangChain 驱动审片循环，LangGraph 在单次审片内保存工具结果。Critic 默认查询[渲染时记录的画面文字和时间](docs/TEXT_REVIEW.md)，按需回看成片。两段测试片的文字绘制记录相同，其中一段的字幕被遮挡。Critic 在这段片中主动多看了两帧。
+独立 Critic 使用专用 LangChain Harness。开放审片只用用户偏好引导判断，由 Critic 自己决定是否查[画面文字](docs/TEXT_REVIEW.md)、复看单帧或查看一段画面。在[两部真实动画的对照](experiments/critic_006/REPORT.md)中，它自行查到概览遗漏的字幕。两组推荐相同，专用工具能否改善整体审美判断仍待验证。
 
 创作和导演继续使用现有宿主，保留剧本、旁白稿等来源查询。Director 与 Critic 的协作实验将在独立审片能力验证后开展。
 
