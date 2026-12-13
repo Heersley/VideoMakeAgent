@@ -2,10 +2,14 @@ from collections import Counter
 from pathlib import Path
 import sys
 import unittest
+import os
+import json
+import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "experiments/critic_002_004"))
 import study
 import windows
+import audit_trials
 
 
 class TrialDesign(unittest.TestCase):
@@ -49,3 +53,28 @@ class TrialDesign(unittest.TestCase):
         for text in ("C1 -1 C2 5", "C1 65 C2 0", "C1 0 C2 165", "C1 1 C2 4 read.txt"):
             with self.assertRaises(ValueError):
                 windows.request(text, False)
+
+    @unittest.skipUnless(os.getenv("VMA_STUDY"), "set VMA_STUDY to verify a completed batch")
+    def test_local_batch(self):
+        batch = Path(os.environ["VMA_STUDY"]).resolve()
+        rows = audit_trials.audit(batch)
+        self.assertEqual(len(rows), 40)
+        self.assertEqual(sum("selection" in row for row in rows), 4)
+        if batch.name == "dec130020004":
+            snapshot = json.loads((study.HERE / "results.json").read_bytes())
+            self.assertEqual(rows, snapshot)
+
+    def test_bad_order_rejected(self):
+        study.DATA.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=study.DATA) as tmp:
+            root = Path(tmp).resolve()
+            packet = root / "packet"
+            packet.mkdir()
+            pages = []
+            for name in ("one.jpg", "two.jpg"):
+                path = packet / name
+                path.write_text(name)
+                pages.append(dict(name=name, sha=study.digest(path)))
+            study.save(root / "attachments.json", pages)
+            with self.assertRaisesRegex(ValueError, "inspect"):
+                audit_trials.check_call(root, [p["sha"] for p in reversed(pages)], "", set())
