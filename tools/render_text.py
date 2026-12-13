@@ -1,4 +1,4 @@
-"""One timed script, an independent record of draw calls, and a shared lookup."""
+"""Timed source (optional), draw records and separate production and screen lookups."""
 import hashlib
 import json
 import math
@@ -15,10 +15,10 @@ def load_script(path):
 class RenderText:
     """One instance per render. Feed every frame in order, starting at zero."""
 
-    def __init__(self, script, fps):
+    def __init__(self, script=None, fps=30):
         if type(fps) not in (float, int) or not math.isfinite(fps) or fps <= 0:
             raise ValueError("Invalid frame rate")
-        self.script, self.script_hash = load_script(script)
+        self.script, self.script_hash = load_script(script) if script is not None else ([], None)
         self.fps = fps
         self.index = -1
         self._spans = []
@@ -80,3 +80,24 @@ def make_lookup(script, drawn=None, *, video=None):
                 for source, cues in sources.items()}
 
     return find_text
+
+
+def make_screen_lookup(drawn, *, video):
+    """Bind one render's visual text without opening any authoring files."""
+    record = json.loads(Path(drawn).read_bytes())
+    if record.get("video_sha256") != sha256(Path(video)):
+        raise ValueError("Video does not match this record")
+    cues = record["cues"]
+    if not isinstance(cues, list):
+        raise ValueError("Invalid draw record")
+    visual = [c for c in (validate(cues) if cues else []) if c["kind"] in ("subtitle", "label")]
+
+    def find_screen_text(query: str) -> dict:
+        """按关键词查询本片画面文字绘制记录，返回起止秒数。未命中不能证明缺失，命中也可能被遮挡。"""
+        needle = "".join(query.split())
+        if not needle:
+            raise ValueError("Enter a nonempty keyword")
+        hits = [c for c in visual if needle in "".join(c["text"].split())]
+        return {"matches": [c.copy() for c in hits[:20]], "total": len(hits)}
+
+    return find_screen_text

@@ -1,8 +1,23 @@
-# Director 与 Critic 共用的剧本和绘制记录
+# 查询画面文字与复核来源
 
-Director 写剧本时就把台词存进作品目录。普通审片时，Critic 和 Director 都可以直接查剧本和绘制记录，遇到疑问再回看成片。OCR 用于缺少来源记录的作品或针对性核验。创作笔记和历史评语另存，不混进共享台词。
+避免抽帧漏字时，直接查画面上的字幕、标题、公式和标注等绘制记录。视频无需先有剧本。Critic 的默认工具只返回与成片绑定的画面文字、类别和时间。制作时仍可使用原有的剧本和旁白稿查询入口。是否显示、是否可读要回看画面，是否发声要回听音轨。
 
-## 让台词只写一遍
+```python
+from tools.render_text import RenderText, make_screen_lookup
+
+trace = RenderText(fps=30)
+for n, canvas in enumerate(canvases):
+    trace.frame(n)
+    trace.draw(lambda s: canvas.text((80, 200), s, font=font), f"第 {n//30 + 1} 秒")
+# 完成编码后绑定成片
+trace.save("drawn.json", video="cut.mp4")
+find_screen_text = make_screen_lookup("drawn.json", video="cut.mp4")
+print(find_screen_text("第 2 秒"))
+```
+
+每次按字面关键词查询，忽略空白，返回总数及最早的 20 个匹配。只有经绘制入口传入的文字才被记录，路径、作者意见和未绘制的输入不会通过此函数返回。
+
+## 可选的定时文本来源
 
 新作品可以在生成时输出以下 JSON 数组，让渲染、字幕导出和复核共同读取。时间单位为秒，起点包含、终点不包含。示例保存为本机 `.local/timeline.json`。
 
@@ -35,7 +50,7 @@ trace.save("drawn.json", video="cut.mp4")
 
 当前实现适合从第 0 帧开始按顺序渲染的恒定帧率作品。只记录通过该入口且正常返回的绘制调用，跳过绘制时回调应返回 False。同类同文在连续帧中合并为一个区间，中途消失后再次出现会另起一条。旁白稿不进入画面记录。同帧同文多处出现不区分位置，绘制后被遮挡也可能有记录。未接入的其他渲染器不会自动生成清单。
 
-## 用同一个函数查询
+## 保留制作侧的来源查询
 
 ```python
 from tools.render_text import make_lookup

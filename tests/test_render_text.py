@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from tools.render_text import RenderText, make_lookup
+from tools.render_text import RenderText, make_lookup, make_screen_lookup
 from tools.text_review import report
 
 
@@ -73,6 +73,26 @@ class RenderTextTest(unittest.TestCase):
         record.frame(0)
         with self.assertRaises(ValueError):
             record.draw(print, "bad", kind="narration")
+
+    def test_screen_only_without_script(self):
+        log = RenderText(fps=30)
+        self.assertEqual(log.frame(0), [])
+        log.draw(lambda _: None, "利率 100%")
+        video = self.script.with_name("clip")
+        video.write_bytes(b"one")
+        log.save(self.log, video=video)
+        data = json.loads(self.log.read_bytes())
+        data["cues"][0]["note"] = "private"
+        data["cues"].append(dict(kind="narration", start=0, end=1, text="利率旁白"))
+        self.log.write_text(json.dumps(data))
+        lookup = make_screen_lookup(self.log, video=video)
+        result = lookup("利率")
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(set(result["matches"][0]), {"start", "end", "text", "kind"})
+        self.assertEqual(lookup("旁白")["total"], 0)
+        video.write_bytes(b"two")
+        with self.assertRaises(ValueError):
+            make_screen_lookup(self.log, video=video)
 
     @unittest.skipUnless(importlib.util.find_spec("langchain_core"), "optional LangChain Core")
     def test_tool_only_exposes_query(self):
