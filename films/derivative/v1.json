@@ -1,0 +1,9 @@
+{
+  "sha256": {
+    "derivative.mp4": "eee78d2ccf973eb5298d46e64a577ce156d8c1154467cc6a212d529fbdd74431",
+    "drawn.json": "e216c70aff84c130ec1fe86143023a0c3914fb05e2b4101a1d6601581c9b9144",
+    "lake.wav": "560029c9614633dbebb3f2961d1fec6f6d0a829ce8e8bef514a93988cbc072d4"
+  },
+  "frames": 2640,
+  "fps": 30
+}
