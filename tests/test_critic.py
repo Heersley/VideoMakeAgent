@@ -7,6 +7,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "experiments/critic_001"))
 import prepare
 import review
+import audit
 
 
 class CriticTest(unittest.TestCase):
@@ -62,6 +63,18 @@ class CriticTest(unittest.TestCase):
         self.assertIn("--ephemeral", args)
         self.assertIn("--ignore-user-config", args)
         self.assertIn('permissions.review.filesystem={":root"="none",":project_roots"="read"}', args)
+
+    def test_no_review_without_probe(self):
+        with self.assertRaisesRegex(ValueError, "probe"):
+            review.review(prepare.DATA / "missing")
+
+    def test_completed_reviews_if_supplied(self):
+        import os
+        if not os.getenv("VMA_BATCH") or not (Path(os.environ["VMA_BATCH"]) / "results").exists():
+            self.skipTest("no completed experiment supplied")
+        rows = audit.audit(Path(os.environ["VMA_BATCH"]).resolve())
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(len({r["raw_sha256"] for r in rows}), 4)
 
     def test_real_batch_if_supplied(self):
         import os

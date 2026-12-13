@@ -6,6 +6,8 @@
 
 [开发交接](docs/HANDOFF.md) · [项目计划](docs/PROJECT_PLAN.md) · [更新日志](CHANGELOG.md)
 
+[Phase 0 首轮报告](experiments/critic_001/REPORT.md) 记录四次独立抽帧评审、镜头复核和局限。原始反馈仅保留在本机。
+
 这是本地开发仓库。交接文档包含用户评价和原片位置，仅供主持人使用。不要把仓库或历史记录直接作为评审上下文或公开示例。
 
 ## 重跑 Phase 0
@@ -27,6 +29,7 @@ Get-Content "$env:VMA_BATCH/context/raw.md", "$env:VMA_BATCH/access/raw.md" -Enc
 
 ```powershell
 python experiments/critic_001/review.py review $env:VMA_BATCH
+python experiments/critic_001/audit.py $env:VMA_BATCH
 ```
 
 脚本为每轮单开临时进程，只附带抽帧，不播放 MP4。每批次只写一次。先留存 `results/<轮次>/raw.md`、事件与用量，再用 `private/manifest.json` 的映射、采样时间和来源复核。原片留在旧目录。新增批次会重新随机化，保留所有失败记录。宿主或权限变化后重新验证隔离。

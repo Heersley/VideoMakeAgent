@@ -90,6 +90,9 @@ def inputs(packet, run):
 
 
 def review(batch):
+    for name in ("context", "access"):
+        if not (batch / name / "raw.md").is_file():
+            raise ValueError("run probe first and inspect its records")
     manifest = json.loads((batch / "private/manifest.json").read_bytes())
     jobs = []
     for rid, run in manifest["runs"].items():
