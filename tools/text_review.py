@@ -1,4 +1,4 @@
-"""Director-side text review. Read a timed JSON list or a legacy sub(t, [...]) script."""
+"""Review a timed script, recorded draw calls, or a legacy sub(t, [...]) script."""
 import argparse
 import ast
 import hashlib
@@ -93,13 +93,19 @@ def verify(video, cues, region):
 def report(source, video=None, region="full"):
     body = source.read_text(encoding="utf-8-sig")
     legacy = source.suffix.lower() == ".py"
-    cues = validate(legacy_subtitles(body) if legacy else json.loads(body))
+    raw = legacy_subtitles(body) if legacy else json.loads(body)
+    scope = "sub_literals" if legacy else "timeline"
+    video_hash = sha256(video) if video else None
+    if isinstance(raw, dict) and "script_sha256" in raw and "cues" in raw:
+        scope = "draw_calls"
+        if video and raw.get("video_sha256") != video_hash:
+            raise ValueError("Video does not match this draw record")
+        raw = raw["cues"]
+    cues = [] if scope == "draw_calls" and raw == [] else validate(raw)
     for cue in cues:
         cue["status"] = "unchecked"
-    data = dict(source_sha256=sha256(source), scope="sub_literals" if legacy else "timeline",
-                video_sha256=None, cues=cues)
+    data = dict(source_sha256=sha256(source), scope=scope, video_sha256=video_hash, cues=cues)
     if video:
-        data["video_sha256"] = sha256(video)
         data["sample"] = verify(video, cues, region)
     return data
 

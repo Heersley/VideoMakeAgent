@@ -1,6 +1,6 @@
-# Director 的文字复核
+# Director 与 Critic 共用的剧本和绘制记录
 
-当 Critic 建议补充一句信息时，Director 先查询对应版本的文字时间线，再回到成片看效果。脚本记录创作意图，画面和声音提供实际呈现的证据。这里的工具只读本地文件，输出检查记录，不能直接改片。
+Director 写剧本时就把台词存进作品目录。普通审片时，Critic 和 Director 都可以直接查剧本和绘制记录，遇到疑问再回看成片。OCR 用于缺少来源记录的作品或针对性核验。创作笔记和历史评语另存，不混进共享台词。
 
 ## 让台词只写一遍
 
@@ -14,11 +14,54 @@
 ]
 ```
 
-三种内容分别对应字幕、画面标注和旁白稿。生成动态文字的作品宜由渲染程序导出实际的时间与文本，不要求创作者另抄一份。当前工具尚未接入自动创作流程。
+三种内容分别对应字幕、画面标注和旁白稿。自由构思时可以先写普通文本。进入定时渲染后，原型以这一份 JSON 作为台词来源，无需再维护第二份逐字稿。
+
+## 在绘制入口记录
+
+下面用 Pillow 的画布示意。每一帧创建画布后取得当前文字，把最终字符串交给绘制函数。动态数字也可通过相同的入口记录。结束编码后再保存清单，让它关联该版本成片。
+
+```python
+from tools.render_text import RenderText
+
+trace = RenderText("script.json", fps=30)
+for n, canvas in enumerate(canvases):
+    for cue in trace.frame(n):
+        xy = (80, 900) if cue["kind"] == "subtitle" else (80, 100)
+        trace.draw(lambda s: canvas.text(xy, s, font=font), cue["text"], kind=cue["kind"])
+    trace.draw(lambda s: canvas.text((80, 200), s, font=font), f"第 {n//30 + 1} 秒")
+# 由宿主完成编码后调用
+trace.save("drawn.json", video="cut.mp4")
+```
+
+当前实现适合从第 0 帧开始按顺序渲染的恒定帧率作品。只记录通过该入口且正常返回的绘制调用，跳过绘制时回调应返回 False。同类同文在连续帧中合并为一个区间，中途消失后再次出现会另起一条。旁白稿不进入画面记录。同帧同文多处出现不区分位置，绘制后被遮挡也可能有记录。未接入的其他渲染器不会自动生成清单。
+
+## 用同一个函数查询
+
+```python
+from tools.render_text import make_lookup
+
+find_text = make_lookup("script.json", "drawn.json", video="cut.mp4")
+print(find_text("斜率"))
+```
+
+尚未渲染时只传剧本路径。返回的 `script` 表示写过，`drawn` 表示提交过绘制。没有提供绘制记录时不返回该字段。查询忽略空白，按字面匹配。绑定后若作品有新版本，应重新创建查询函数。绑定时检查剧本哈希，传入视频时还会检查视频哈希。
+
+若宿主使用 LangChain，可选地将同一函数包装成工具。本地已用 `langchain-core==1.9.4` 验证以下调用，无需模型密钥。
+
+```python
+from langchain_core.tools import tool
+
+lookup_tool = tool(find_text)
+print(lookup_tool.invoke({"query": "斜率"}))
+```
+
+宿主固定作品，模型只能传查询词。返回字段仅含种类、文本和时间。该接口不限制模型可能获得的其他工具权限，宿主仍需控制文件访问和上下文。内容本身也需要检查是否泄露答案。此前 001–004 保持原实验输入。
+
+当前 Codex 宿主可直接调用 Python。将来需要自定义模型循环时可评估 [LangChain 工具](https://docs.langchain.com/oss/python/langchain/tools)，需要跨进程接续评审时可评估 [LangGraph 持久化](https://docs.langchain.com/oss/python/langgraph/persistence)。作品目录保留可独立读取的剧本，无需依赖特定框架。
 
 ## 查询和抽查
 
-仅整理时间线时使用 Python 3.12 标准库。指定新目录保存每次结果，避免覆盖上一版。
+仅整理时间线时使用 Python 3.12 标准库。输入也可换成 `drawn.json`。指定新目录保存每次结果，避免覆盖上一版。
 
 ```powershell
 python tools/text_review.py .local/timeline.json --out .local/review-v1
