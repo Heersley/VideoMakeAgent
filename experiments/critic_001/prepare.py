@@ -94,12 +94,15 @@ def samples(count, pages):
     return [int((i + 0.5) * count / (12 * pages)) for i in range(12 * pages)]
 
 
-def sheets(movie, label, pages):
+def sheets(movie, label, pages=None, *, indices=None):
     cap = cv2.VideoCapture(str(movie))
     if not cap.isOpened():
         raise ValueError(movie)
     fps = cap.get(cv2.CAP_PROP_FPS)
-    indices = samples(int(cap.get(cv2.CAP_PROP_FRAME_COUNT)), pages)
+    if indices is None:
+        indices = samples(int(cap.get(cv2.CAP_PROP_FRAME_COUNT)), pages)
+    else:
+        pages = (len(indices) + 11) // 12
     wide = cap.get(cv2.CAP_PROP_FRAME_WIDTH) > cap.get(cv2.CAP_PROP_FRAME_HEIGHT)
     w, h, cols = (544, 306, 3) if wide else (306, 544, 4)
     font = ImageFont.load_default(size=21)

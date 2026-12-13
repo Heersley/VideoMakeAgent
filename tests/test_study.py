@@ -5,6 +5,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "experiments/critic_002_004"))
 import study
+import windows
 
 
 class TrialDesign(unittest.TestCase):
@@ -31,3 +32,20 @@ class TrialDesign(unittest.TestCase):
         for key in study.CONDITIONS:
             for clue in ("第一版", "第二版", "重做", "认可", "生长的尺度", "MakeVideo"):
                 self.assertNotIn(clue, study.prompt(key))
+
+    def test_sampling(self):
+        for reverse in (True, False):
+            b = windows.selection(reverse, True)
+            c = windows.selection(reverse, False)
+            self.assertEqual(sorted(map(len, b.values())), [23, 56])
+            for label, frames in b.items():
+                self.assertTrue(all(y-x == 90 for x, y in zip(frames, frames[1:])))
+                self.assertEqual(len(c[label]), 24)
+        self.assertEqual(windows.selection(True, False)["C2"], windows.selection(False, False)["C1"])
+
+    def test_bounded_requests(self):
+        self.assertEqual(windows.request("C1 -\nC2 -", False), {})
+        self.assertEqual(windows.request("C1 164\nC2 64", True)["C1"][-1], 5030)
+        for text in ("C1 -1 C2 5", "C1 65 C2 0", "C1 0 C2 165", "C1 1 C2 4 read.txt"):
+            with self.assertRaises(ValueError):
+                windows.request(text, False)
