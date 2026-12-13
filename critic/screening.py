@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+import cv2
+
 from critic.harness import frame_blocks
 from tools.text_review import sha256
 
@@ -44,11 +46,19 @@ def media_tools(films: dict[str, Film]):
         if film not in films or not (math.isfinite(end) and 0 <= start < end):
             return [{"type": "text", "text": "作品编号或区间不可用。"}]
         video = films[film].video
+        # The six samples exclude the endpoint, so check it separately.
+        cap = cv2.VideoCapture(str(video))
+        try:
+            fps = cap.get(cv2.CAP_PROP_FPS)
+            if not (fps > 0 and end <= int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) / fps):
+                return [{"type": "text", "text": "无法读取该区间。"}]
+        finally:
+            cap.release()
         blocks = []
         try:
             for i in range(6):
                 second = start + (end-start) * i / 6
-                blocks.extend(frame_blocks(video, second, max_edge=768, end=end))
+                blocks.extend(frame_blocks(video, second, max_edge=768))
         except ValueError:
             return [{"type": "text", "text": "无法读取该区间。"}]
         return blocks

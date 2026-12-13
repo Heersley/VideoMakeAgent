@@ -7,7 +7,6 @@ import unittest
 
 HAS_CHAIN = importlib.util.find_spec("langchain") is not None
 if HAS_CHAIN:
-    from langchain.agents.middleware.tool_call_limit import ToolCallLimitExceededError
     from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
     from langchain_core.messages import AIMessage
     from PIL import ImageFont
@@ -68,12 +67,27 @@ class HarnessTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 frame_blocks(self.video, t)
 
-    def test_budget(self):
+    def test_budget_preserves_evidence_and_allows_verdict(self):
         model = RecordedModel(responses=[
-            AIMessage(content="", tool_calls=[dict(name="find_screen_text", args={"query": "%"}, id=i)])
-            for i in ("1", "2")])
-        with self.assertRaises(ToolCallLimitExceededError):
-            review(model, self.video, self.drawn, "check", [0.1], limit=1)
+            AIMessage(content="", tool_calls=[dict(name="find_screen_text", args={"query": "%"}, id="1")]),
+            AIMessage(content="", tool_calls=[dict(name="inspect_frame", args={"second": 1.5}, id="2")]),
+            AIMessage(content="complete")])
+        messages = review(model, self.video, self.drawn, "check", [0.1], limit=1)
+        self.assertEqual(json.loads(messages[2].content)["total"], 1)
+        self.assertEqual(messages[4].tool_call_id, "2")
+        self.assertEqual(messages[4].status, "error")
+        self.assertIn("limit exceeded", messages[4].content)
+        self.assertEqual(messages[-1].content, "complete")
+
+    def test_reviews_do_not_share_history_or_budget(self):
+        model = RecordedModel(responses=[
+            AIMessage(content="", tool_calls=[dict(name="find_screen_text", args={"query": "%"}, id="1")]),
+            AIMessage(content="complete")])
+        for task in ("first", "second"):
+            messages = review(model, self.video, self.drawn, task, [], limit=1)
+            self.assertEqual([m.type for m in messages], ["human", "ai", "tool", "ai"])
+            self.assertEqual(messages[0].content[0]["text"], task)
+            self.assertEqual(messages[2].status, "success")
 
     def test_open_review_can_end_immediately(self):
         film = Film(self.video, make_screen_lookup(self.drawn, video=self.video))
@@ -97,7 +111,8 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual(sum(p["type"] == "image_url" for p in frames), 6)
         self.assertIn("2.5000", frames[-2]["text"])
         frame, clip, search = tools
-        self.assertEqual(len(clip("A", 0, 3.01)), 1)
+        for end in (0, 3.01, float("nan"), float("inf")):
+            self.assertEqual([b["type"] for b in clip("A", 0, end)], ["text"])
         self.assertEqual(len(frame("../clip.mp4", 1)), 1)
         self.assertIn("error", search("B", "%"))
         self.assertEqual(search("A", "%")["total"], 1)
