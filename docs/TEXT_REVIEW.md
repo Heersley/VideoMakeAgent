@@ -72,7 +72,7 @@ print(lookup_tool.invoke({"query": "斜率"}))
 
 宿主固定作品，模型只能传查询词。返回字段仅含种类、文本和时间。该接口不限制模型可能获得的其他工具权限，宿主仍需控制文件访问和上下文。内容本身也需要检查是否泄露答案。此前 001–004 保持原实验输入。
 
-当前 Codex 宿主可直接调用 Python。将来需要自定义模型循环时可评估 [LangChain 工具](https://docs.langchain.com/oss/python/langchain/tools)，需要跨进程接续评审时可评估 [LangGraph 持久化](https://docs.langchain.com/oss/python/langgraph/persistence)。作品目录保留可独立读取的剧本，无需依赖特定框架。
+制作侧可直接调用 Python，剧本与绘制记录均可独立读取。[独立 Critic](../critic/README.md) 已用 LangChain 接入画面文字查询和按秒复看，LangGraph 只在本次评审进程内保存状态。
 
 ## 查询和抽查
 

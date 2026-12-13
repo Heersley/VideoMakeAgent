@@ -11,7 +11,10 @@ import time
 
 from PIL import Image, ImageDraw
 
-from prepare import DATA, HERE, digest, save
+if __package__:
+    from .prepare import DATA, HERE, digest, save
+else:
+    from prepare import DATA, HERE, digest, save
 
 DISABLED = ("memories", "shell_tool", "unified_exec", "multi_agent", "multi_agent_v2",
             "view_image", "image_generation", "apps", "plugins", "in_app_browser")

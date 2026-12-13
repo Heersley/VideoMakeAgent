@@ -37,11 +37,15 @@ flowchart LR
 
 ## 目前验证到了哪里
 
-我们用两部同题动画和五部参考作品做了独立抽帧评审。改变评审问题时，模型会在艺术表现和手机阅读之间作出不同选择。只删除需求中的“抖音”两个字，也观察到了交付倾向变化。原型已支持 Critic 自主申请一次局部复看。Director 和 Critic 可通过[文字查询工具](docs/TEXT_REVIEW.md)查剧本与渲染时的绘制记录，按需核对成片。
+我们用两部同题动画和五部参考作品做了独立抽帧评审。改变评审问题时，模型会在艺术表现和手机阅读之间作出不同选择。只删除需求中的“抖音”两个字，也观察到了交付倾向变化。早期实验还允许 Critic 自主申请一次局部复看。
 
 这些结果来自同一对作品。连续运动、真实声音、改片效果和观众反应都还有待检验。
 
-[首轮盲评](experiments/critic_001/REPORT.md) · [评价目标、平台措辞与主动观察](experiments/critic_002_004/REPORT.md) · [复现实验](docs/EXPERIMENTS.md)
+独立 Critic 采用 LangChain 驱动审片循环，LangGraph 在单次审片内保存工具结果。Critic 默认查询[渲染时记录的画面文字和时间](docs/TEXT_REVIEW.md)，按需回看成片。两段测试片的文字绘制记录相同，其中一段的字幕被遮挡。Critic 在这段片中主动多看了两帧。
+
+创作和导演继续使用现有宿主，保留剧本、旁白稿等来源查询。Director 与 Critic 的协作实验将在独立审片能力验证后开展。
+
+[首轮盲评](experiments/critic_001/REPORT.md) · [评价目标与主动观察](experiments/critic_002_004/REPORT.md) · [画面文字漏看与遮挡](experiments/critic_005/REPORT.md) · [运行 Critic](critic/README.md) · [复现实验](docs/EXPERIMENTS.md)
 
 ## 未来展望
 
