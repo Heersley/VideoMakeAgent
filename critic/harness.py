@@ -60,8 +60,13 @@ def review(model, video, drawn, task, overview, *, limit=5, role=ROLE):
 
 def run_agent(model, content, tools, *, limit=5, role=ROLE):
     """Start a clean review. The model can return a verdict immediately."""
+    return run_turn(model, [HumanMessage(content=content)], tools, limit=limit, role=role)
+
+
+def run_turn(model, messages, tools, *, limit, role):
+    """Run one graph invocation with a new tool budget and explicit message history."""
     graph = create_agent(model, tools=tools, system_prompt=role,
                          middleware=[ToolCallLimitMiddleware(run_limit=limit, exit_behavior="continue")])
     config = {"recursion_limit": 10*limit+12}
-    state = graph.invoke({"messages": [HumanMessage(content=content)]}, config=config)
+    state = graph.invoke({"messages": messages}, config=config)
     return state["messages"]

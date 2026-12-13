@@ -19,6 +19,20 @@ print(messages[-1].content)
 
 多片评审使用 `run_agent(model, content, media_tools(films))`。每部作品绑定匿名编号、视频和查询函数。新片可用 `Film(video, make_screen_lookup(drawn, video=video))`，旧片可用 `legacy_film(video, index)`。可用动作包括复看单帧、均匀抽取区间六帧和查询文字。模型可直接作答。
 
+<a id="discussion"></a>
+## 首评后的双向通信
+
+用[单片入口](../experiments/critic_007/run.py)完成独立评审，写完 trial 下的原始消息、动作和评语后，程序在同一批次的 discussion 目录创建 SQLite 会话。首次任务和观察工具保持不变。Director 在宿主侧通过本地命令调用[独立进程](dialogue.py)。沿用首评时的 Python 环境和批次目录。
+
+```powershell
+python -m critic.dialogue "$batch/discussion" --say "你最想先和我讨论哪项取舍？"
+python -m critic.dialogue "$batch/discussion" --history
+```
+
+每条消息发起一轮，标准输出为 JSON。kind 为 question 时，Director 用下一次 --say 回答。reply 表示回复，也可继续追问。--history 只读双方对话，不调用模型。每轮可重新使用五次原片观察工具，调用方只发送希望 Critic 知道的文字。无需启动服务器。
+
+每轮校验首评材料、恢复首评及讨论消息，成功后单独提交该轮。推理请求记录保存在 discussion/calls。历史与图片会重发，长会话会增加开销。使用本机绝对路径，保持原片、绘字清单和首评记录在原位。当前支持跨进程逐轮续谈，不支持正在推理时插话或后台主动推送。
+
 ## 联调边界
 
 - 精确跳转仅支持恒定帧率（CFR）。OpenCV 解码后严格核对帧号。外部参考片若为可变帧率（VFR），按平均帧率换算的秒数可能偏离实际显示时间，不能据此断言某一时刻缺少内容。

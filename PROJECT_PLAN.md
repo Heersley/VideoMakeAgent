@@ -1,6 +1,6 @@
 # VideoMakeAgent 项目计划
 
-> **当前目标 · 2026-12-13**　独立 Critic 使用[专用 LangChain Harness](critic/README.md)，其他角色沿用成熟宿主。只以[用户明确的偏好](docs/CREATIVE_DIRECTION.md)引导开放审片。研究专用工具能否让 Critic 获得更可靠的判断依据，保留其可能没有帮助的结果。独立能力验证后再开展导演协作。以下保留初始实验设计，历史提示仅用于复现。
+> **当前目标 · 2026-12-14**　独立 Critic 使用[专用 LangChain Harness](critic/README.md)，其他角色沿用成熟宿主。只以[用户明确的偏好](docs/CREATIVE_DIRECTION.md)引导开放审片。研究专用工具能否让 Critic 获得更可靠的判断依据，保留其可能没有帮助的结果。单片首评封存后支持[多轮讨论](critic/README.md#discussion)，讨论结果与独立评语分别保存。以下保留初始实验设计，历史提示仅用于复现。
 
 2026-12-13 · 讨论稿 · 面向新工作区
 

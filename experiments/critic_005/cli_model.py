@@ -54,7 +54,8 @@ class CliModel(BaseChatModel):
             history.append(dict(role=m.type, content=content, calls=getattr(m, "tool_calls", []),
                                 name=m.name))
         data = {"available_actions": kwargs["schemas"], "history": history}
-        remaining = self.action_budget - sum(len(item["calls"]) for item in history)
+        start = max((i for i, item in enumerate(history) if item["role"] == "human"), default=0)
+        remaining = max(0, self.action_budget - sum(len(item["calls"]) for item in history[start:]))
         prompt = self.protocol(remaining) + json.dumps(data, ensure_ascii=False)
         result = root / "response"
         invoke(command(packet, images), prompt.encode(), result)
@@ -62,12 +63,16 @@ class CliModel(BaseChatModel):
         if info["inspect"]:
             raise ValueError("Unexpected CLI events. Inspect before accepting result.")
         answer = json.loads((result / "raw.md").read_bytes())
+        msg = self.parse_answer(answer, kwargs["schemas"])
+        return ChatResult(generations=[ChatGeneration(message=msg)])
+
+    def parse_answer(self, answer, schemas):
         if set(answer) == {"final"} and isinstance(answer["final"], str) and answer["final"].strip():
             msg = AIMessage(content=answer["final"])
         elif (set(answer) == {"action", "args"} and isinstance(answer["args"], dict)
-              and answer["action"] in {s["name"] for s in kwargs["schemas"]}):
+              and answer["action"] in {s["name"] for s in schemas}):
             msg = AIMessage(content="", tool_calls=[{"name": answer["action"], "args": answer["args"],
                                                      "id": uuid4().hex}])
         else:
             raise ValueError("Invalid action")
-        return ChatResult(generations=[ChatGeneration(message=msg)])
+        return msg

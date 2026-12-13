@@ -43,7 +43,7 @@ flowchart LR
 
 独立 Critic 使用专用 LangChain Harness。开放审片只用用户偏好引导判断，由 Critic 自己决定是否查[画面文字](docs/TEXT_REVIEW.md)、复看单帧或查看一段画面。在[两部真实动画的对照](experiments/critic_006/REPORT.md)中，它自行查到概览遗漏的字幕。两组推荐相同，专用工具能否改善整体审美判断仍待验证。
 
-创作和导演继续使用现有宿主，保留剧本、旁白稿等来源查询。Director 与 Critic 的协作实验将在独立审片能力验证后开展。
+创作和导演继续使用现有宿主，保留剧本、旁白稿等来源查询。单片首评封存后，Director 可在[独立 Critic 会话](critic/README.md#discussion)中追问或回应反问。
 
 [首轮盲评](experiments/critic_001/REPORT.md) · [评价目标与主动观察](experiments/critic_002_004/REPORT.md) · [画面文字漏看与遮挡](experiments/critic_005/REPORT.md) · [运行 Critic](critic/README.md) · [复现实验](docs/EXPERIMENTS.md)
 

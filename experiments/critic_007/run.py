@@ -6,11 +6,13 @@ from pathlib import Path
 
 from langchain_core.messages import messages_to_dict
 
+from critic.dialogue import seal
 from critic.harness import run_agent
 from critic.screening import Film, media_tools
 from experiments.critic_001.prepare import save, sheets
 from experiments.critic_005.cli_model import CliModel
 from tools.render_text import make_screen_lookup
+from tools.text_review import sha256
 
 TASK = "请独立评审这部作品。用户偏好是作品面向观众，优先整体质量、艺术表现与创意，阅读体验其次。"
 LIMIT = 5
@@ -20,6 +22,7 @@ def screen(batch, video, drawn):
     for check in ("context", "access"):
         if not (batch / check / "raw.md").is_file():
             raise ValueError("Run and verify both isolation probes first")
+    source = sha256(video), sha256(drawn)
     film = Film(video, make_screen_lookup(drawn, video=video))
     pages, seconds = sheets(video, "A", 3)
     content = [{"type": "text", "text": TASK}]
@@ -38,6 +41,9 @@ def screen(batch, video, drawn):
     save(trial / "result.json", {"actions": actions, "final": messages[-1].content})
     with (trial / "raw.md").open("xb") as f:
         f.write(messages[-1].content.encode("utf-8"))
+    if source != (sha256(video), sha256(drawn)):
+        raise ValueError("Media changed during review")
+    seal(batch / "discussion", trial, video, drawn)
 
 
 if __name__ == "__main__":
