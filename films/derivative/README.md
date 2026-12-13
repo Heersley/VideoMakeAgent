@@ -1,10 +1,34 @@
 # 什么是导数 · 一瞬的方向
 
-[第一版成片](../../.local/derivative/v1/derivative.mp4) · [画面文字](../../.local/derivative/v1/drawn.json) · [无损配乐](../../.local/derivative/v1/lake.wav)
+[在浏览器中对照两版](compare.html) · [成片校验值](masters.json) · [首次独立评审](../../experiments/critic_007/REPORT.md)
+
+| 版本 | 成片 | 时长 | 画面文字 |
+|---|---|---:|---|
+| V1 原版 | [2560 × 1440，60 fps](../../.local/derivative/masters/v1/derivative.mp4) | 88 秒 | [drawn.json](../../.local/derivative/masters/v1/drawn.json) |
+| V2 修改版 | [2560 × 1440，60 fps](../../.local/derivative/masters/v2/derivative.mp4) | 83 秒 | [drawn.json](../../.local/derivative/masters/v2/drawn.json) |
+
+用浏览器打开本机的 compare.html 可在两版之间切换。开头和结尾按对应时刻对齐，长短不同的片段按各自镜头的相对进度切换。源文件使用下方约定的本地目录。原始评审用片保留 30 帧规格和原有哈希，属于 V1 的同一剪辑。
+
+## V2 的导演取舍
+
+用户认可本片开场过渡、放大镜及公式可读性的改进方向，认为中段略显单调，要求保留原版再做一版对比。回看封存片的 9–14 秒和 35–63 秒后，采用以下改法。图形、音色和节奏的具体选择由导演决定，尚无两版的用户选择。
+
+- 5.8–16.55 秒。保留光珠经过的位置，同一批点沿横轴展开成曲线，呼应结尾的折叠。模型文字稍后出现，为运动让出空间。
+- 35–48.35 秒。原版先右后左，修改版让两个时间段同时缩短。以第 1 秒的光点为中心，把圆镜直径从 342 放大到 660 个设计单位。珊瑚色对应前一段的平均速度，青色对应后一段。时间间隔从 0.50 秒缩至 0.10 秒、0.01 秒。两组读数和两条声部同步汇合。这样可以直接比较两侧，代价是需要同时跟踪两组数。
+- 48.35–53.35 秒。曲线暂时退场，单独呈现极限表达式。下标从 29 放大到 56 个设计单位。随后回到切线图，保留顶点、下落和最后的折叠。
+- 本次同时改变转场、布局、时长和配乐。只做版本比较，不据此归因单项改动的效果。首次 Critic 只评审过 V1。
+
+## 本机核验
+
+在仓库根目录运行 `python -m films.derivative.verify`。需要保留首次评审用片及两版原始交付文件。核对两版编码参数、时间、哈希和绘制记录，并按帧比较原始 30 fps 与 60 fps 版 V1 在相同时刻的文字集合。抽查 V2 的三组双侧读数、极限下标和下落速度。该核验不判断美感。
+
+## 首次评审原件
+
+[第一版封存片](../../.local/derivative/v1/derivative.mp4) · [画面文字](../../.local/derivative/v1/drawn.json) · [无损配乐](../../.local/derivative/v1/lake.wav)
 
 2026-12-14 封存。88 秒，1920 × 1080，30 fps，H.264，AAC 双声道。原片及重渲文件只在本机，版本校验值见 [v1.json](v1.json)。这是首次独立评审前的版本。
 
-## 导演手记
+## V1 导演手记
 
 假设观众能读坐标图，第一次接触导数。夜湖上一颗光珠停在半空，观众看不出它正要去哪儿。把运动按时间画开，两次经过同一高度的瞬间分居顶点两侧。再把时间轴折回，两点重新叠在一起。用同一场景提出问题，也用它收尾。
 
@@ -30,13 +54,15 @@ python -m venv .local/film-env
 $py = '.local/film-env/Scripts/python.exe'
 & $py -m pip install -r films/derivative/requirements.txt
 $env:FFMPEG_BIN = Split-Path (Get-Command -All ffmpeg | Where-Object Source -Match 'Gyan.FFmpeg' | Select-Object -First 1).Source
-& $py -m films.derivative.render .local/design --still 2 37 50.5 75 79
-& $py -m films.derivative.render .local/derivative/new-take
-Get-FileHash .local/derivative/new-take/*
+& $py -m films.derivative.render .local/design --version v2 --preview --still 12 37 43 50 73
+& $py -m films.derivative.render .local/derivative/new-preview --version v2 --preview
+& $py -m films.derivative.render .local/derivative/masters/v1 --version v1
+& $py -m films.derivative.render .local/derivative/masters/v2 --version v2
+& "$env:FFMPEG_BIN/ffmpeg.exe" -n -ss 2.3 -i .local/derivative/masters/v1/derivative.mp4 -frames:v 1 -vf scale=1440:810 -q:v 2 .local/derivative/masters/cover.jpg
 ```
 
-完整渲染要求新目录。使用固定随机种子，依次合成音轨、逐帧绘制、编码、绑定日志。同机重复渲染核对了三个文件的 SHA-256。跨系统的字体、数学库和编码器可能影响逐字节结果。
+默认按 2560 × 1440、60 fps 输出，--preview 按 1920 × 1080、30 fps 输出。--still 仅导出 960 × 540 的检查图。完整渲染要求新目录，若本机已有成片，请更换输出目录。使用固定随机种子，依次合成音轨、逐帧绘制、编码、绑定日志。首次评审使用的 30 帧原件曾在同机重复渲染，三个文件的 SHA-256 一致。跨系统的字体、数学库和编码器可能影响逐字节结果。
 
-[场景和绘字](lake.py) · [运动与时间线](film.py) · [合成配乐](music.py) · [渲染入口](render.py)
+[场景和绘字](lake.py) · [原版运动与时间线](film.py) · [修改版镜头](revision.py) · [合成配乐](music.py) · [渲染入口](render.py)
 
 所有字符串在实际绘制时交给 RenderText，包含字号样式不同的公式片段和动态读数。相邻同文合并，区间左闭右开。绘制记录不能单独证明可见性。

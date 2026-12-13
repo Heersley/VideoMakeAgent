@@ -1,6 +1,7 @@
 """Original score in D, generated at 48 kHz without samples."""
 
 import wave
+
 import numpy as np
 from scipy import signal
 
@@ -8,7 +9,7 @@ FS = 48000
 TAU = 2 * np.pi
 
 
-def compose(path, seconds):
+def compose(path, seconds, cut=0):
     rng = np.random.default_rng(110)
     size = seconds * FS
     stereo = np.zeros((size, 2), np.float32)
@@ -70,6 +71,10 @@ def compose(path, seconds):
     ]
     bars = [0, 5.8, 11, 16, 21, 26, 31, 35, 39.65, 44.3, 48.95, 53.6, 58.6, 63.6, 70.35, 76]
     for b, (start, (lo, a, c, d)) in enumerate(zip(bars, chords)):
+        if cut and b == 10:
+            continue
+        if b >= 11:
+            start -= cut
         for pitch, side in [(lo, 0), (a, -0.55), (c, 0.55)]:
             note(start, pitch, 0.47 if pitch != lo else 0.77, side, "air")
         note(start + 0.06, lo + 12, 0.55, -0.15)
@@ -98,6 +103,8 @@ def compose(path, seconds):
         (77.7, [74, 81, 78]),
         (82.28, [62, 69, 74, 78]),
     ]:
+        if start >= 53:
+            start -= cut
         dt = 0.5 if start == 5.8 else 0.68
         for i, pitch in enumerate(seq):
             note(
@@ -107,13 +114,19 @@ def compose(path, seconds):
                 0.37 * np.sin(i * 1.6),
                 "glass" if pitch > 72 else "silk",
             )
-    for start, seq in [(35, [69, 74, 78]), (44.3, [81, 78, 74])]:
+    if cut:
+        # Two voices and their stereo positions converge at the same moment.
+        for i, time in enumerate([36.7, 39.6, 42.3, 45.85]):
+            spread = 0.66 - i * 0.22
+            note(time, [64, 69, 71, 74][i], 0.5, -spread, "glass")
+            note(time, [83, 81, 78, 74][i], 0.5, spread, "glass")
+    for start, seq in [] if cut else [(35, [69, 74, 78]), (44.3, [81, 78, 74])]:
         for i, pitch in enumerate(seq):
             note(start + 1.25 + i * 2.5, pitch, 0.63, 0.4 - i * 0.4, "glass")
-    note(67.05, 86, 0.34, 0, "glass")
-    note(81.05, 38, 0.88, 0, "air")
-    note(82.45, 50, 0.8)
-    note(84.55, 86, 0.5, 0, "glass")
+    note(67.05 - cut, 86, 0.34, 0, "glass")
+    note(81.05 - cut, 38, 0.88, 0, "air")
+    note(82.45 - cut, 50, 0.8)
+    note(84.55 - cut, 86, 0.5, 0, "glass")
 
     # Water, a brief breath at each toss, and a stereo diffuse tail.
     def noise(n, band):
@@ -125,8 +138,8 @@ def compose(path, seconds):
         for start in range(0, seconds, 4):
             n = FS * 6
             y = noise(n, [310, 1740]) * np.hanning(n)
-            add(start, y, side, 0.013 if 10 < start < 76 else 0.038)
-    for start in [5.72, 9.68, 11.94, 77.73, 82.22]:
+            add(start, y, side, 0.013 if 10 < start < 76 - cut else 0.038)
+    for start in [5.72, 9.68, 11.94, 77.73 - cut, 82.22 - cut]:
         t = np.arange(2 * FS) / FS
         add(start, noise(len(t), [180, 1350]) * (1 - np.exp(-18 * t)) * np.exp(-3 * t), 0, 0.17)
     for ch in (0, 1):

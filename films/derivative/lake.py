@@ -1,9 +1,10 @@
 """One continuous stage, in design coordinates 1920 by 1080."""
 
 from functools import lru_cache
-from math import sin, cos
+from math import cos, sin
 from pathlib import Path
 from random import Random
+
 import numpy as np
 import skia as sk
 
@@ -82,15 +83,20 @@ def lettering(s, style, size, col):
 
 
 class Stage:
-    def __init__(self, trace):
+    def __init__(self, trace, width=W):
         self.trace = trace
-        self.pixels = np.empty((H, W, 4), dtype=np.uint8)
-        self.surface = sk.Surface.MakeRasterDirect(sk.ImageInfo.MakeN32Premul(W, H), self.pixels)
+        self.scale = width / W
+        height = round(H * self.scale)
+        self.pixels = np.empty((height, width, 4), dtype=np.uint8)
+        self.surface = sk.Surface.MakeRasterDirect(
+            sk.ImageInfo.MakeN32Premul(width, height), self.pixels
+        )
         self.c = self.surface.getCanvas()
+        self.c.scale(self.scale, self.scale)
         self.landscape()
 
         # Fixed fine paper texture. The water is animated independently.
-        g = np.random.default_rng(23).normal(126, 53, (H, W)).clip(0, 255).astype("uint8")
+        g = np.random.default_rng(23).normal(126, 53, (height, width)).clip(0, 255).astype("uint8")
         self.grain = sk.Image.fromarray(np.dstack([g, g, g, np.full_like(g, 255)]))
         self.paper()
         self.back = self.surface.makeImageSnapshot()
@@ -150,11 +156,20 @@ class Stage:
             return
 
         def draw(chars):
-            img, width = lettering(chars, style, size, col)
-            top = y - size * (1.02 if style in ("i", "roman") else 0.99)
+            px = round(size * self.scale)
+            img, width = lettering(chars, style, px, col)
+            self.c.save()
+            self.c.resetMatrix()
+            top = y * self.scale - px * (1.02 if style in ("i", "roman") else 0.99)
             self.c.drawImage(
-                img, x - width * anchor - size * 0.5, top, sk.SamplingOptions(), paint(col, a)
+                img,
+                x * self.scale - width * anchor - px * 0.5,
+                top,
+                sk.SamplingOptions(),
+                paint(col, a),
             )
+
+            self.c.restore()
 
         self.trace.draw(draw, s, kind=kind)
 
@@ -308,7 +323,10 @@ class Stage:
         self.c.restore()
 
     def night(self, t, shade, light=1):
+        self.c.save()
+        self.c.resetMatrix()
         self.c.drawImage(self.shaded if shade == 1 else self.back, 0, 0)
+        self.c.restore()
         if shade == 1:
             for x, y, p, r in self.dust[::3]:
                 self.dot(
@@ -337,7 +355,10 @@ class Stage:
             self.c.drawColor(sk.ColorSetA(INK, round(212 * shade)))
 
     def paper(self):
+        self.c.save()
+        self.c.resetMatrix()
         self.c.drawImage(self.grain, 0, 0, sk.SamplingOptions(), paint(MILK, 0.037))
+        self.c.restore()
 
     def pearl(self, x, y, t, r=13, a=1):
         self.glow(x, y, r * 12, GOLD, 0.34 * a)

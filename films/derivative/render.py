@@ -2,29 +2,39 @@
 
 import argparse
 import os
-from pathlib import Path
 import subprocess
+from pathlib import Path
+
 from tools.render_text import RenderText, make_screen_lookup
-from .film import Film, FPS, DURATION
-from .lake import W, H, sk
+
+from .film import DURATION, FPS, Film
+from .lake import H, W, sk
 
 
-def render(folder, still):
+def render(folder, still, preview=False, version="v1"):
     folder.mkdir(parents=True, exist_ok=bool(still))
-    trace = RenderText(fps=FPS)
-    film = Film(trace)
+    width, height, fps = (W, H, FPS) if preview else (2560, 1440, 60)
+    trace = RenderText(fps=fps)
+    duration = DURATION
+    cls = Film
+    if version == "v2":
+        from .revision import CUT, Revision
+
+        cls = Revision
+        duration -= CUT
+    film = cls(trace, width)
     if still:
         for n, t in enumerate(still):
             trace.frame(n)
             film.render(t)
-            film.surface.makeImageSnapshot().resize(960, 540).save(
-                str(folder / f"{t:g}.png"), sk.kPNG
-            )
+            film.surface.makeImageSnapshot().resize(
+                960, 540, sk.SamplingOptions(sk.FilterMode.kLinear)
+            ).save(str(folder / f"{t:g}.png"), sk.kPNG)
         return
     from .music import compose
 
     sound = folder / "lake.wav"
-    compose(sound, DURATION)
+    compose(sound, duration, cut=DURATION - duration)
     video = folder / "derivative.mp4"
     exe = Path(os.getenv("FFMPEG_BIN", "")) / "ffmpeg"
     cmd = [
@@ -37,9 +47,9 @@ def render(folder, still):
         "-pix_fmt",
         "bgra",
         "-s",
-        f"{W}x{H}",
+        f"{width}x{height}",
         "-r",
-        str(FPS),
+        str(fps),
         "-i",
         "pipe:0",
         "-i",
@@ -53,7 +63,7 @@ def render(folder, still):
         "-crf",
         "16",
         "-g",
-        "60",
+        str(fps * 2),
         "-colorspace",
         "bt709",
         "-color_primaries",
@@ -71,12 +81,12 @@ def render(folder, still):
         str(video),
     ]
     with subprocess.Popen(cmd, stdin=subprocess.PIPE) as proc:
-        for n in range(FPS * DURATION):
+        for n in range(fps * duration):
             trace.frame(n)
-            film.render(n / FPS)
+            film.render(n / fps)
             proc.stdin.write(film.pixels)
-            if n % (FPS * 5) == 0:
-                print(n / FPS, flush=True)
+            if n % (fps * 5) == 0:
+                print(n / fps, flush=True)
         proc.stdin.close()
         if proc.wait():
             raise RuntimeError("encoding failed")
@@ -88,5 +98,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("out", type=Path)
     parser.add_argument("--still", type=float, nargs="+")
+    parser.add_argument("--preview", action="store_true")
+    parser.add_argument("--version", choices=["v1", "v2"], default="v1")
     args = parser.parse_args()
-    render(args.out, args.still)
+    render(args.out, args.still, args.preview, args.version)
