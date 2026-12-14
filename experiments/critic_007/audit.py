@@ -35,15 +35,22 @@ def audit(trial, video, drawn):
     )
     assert len(calls) == len(result["actions"]) + 1 <= LIMIT + 1
     threads = set()
+    direct = 0
     for i, root in enumerate(calls):
         response = root / "response"
         info = read(response / "run.json")
-        assert info["exit_code"] == 0 and not info["inspect"]
-        events = (response / "events.jsonl").read_bytes().splitlines()
-        threads.add(json.loads(events[0])["thread_id"])
+        assert info["exit_code"] == 0
+        if info.get("transport") == "chat-completions":
+            direct += 1
+        else:
+            assert not info["inspect"]
+            events = (response / "events.jsonl").read_bytes().splitlines()
+            threads.add(json.loads(events[0])["thread_id"])
         prompt = (response / "prompt.txt").read_text(encoding="utf-8")
         packet = json.loads(prompt.split("\n", 1)[1])
-        assert {s["name"] for s in packet["available_actions"]} == set(tools)
+        assert {s["name"] for s in packet["available_actions"]} == (
+            set() if direct and i == LIMIT else set(tools)
+        )
         assert [[h["role"], h["content"]] for h in packet["history"]] == history
         assert [c for h in packet["history"] for c in h["calls"]] == result["actions"][:i]
         assert len(list((root / "packet").iterdir())) == len(images)
@@ -69,8 +76,8 @@ def audit(trial, video, drawn):
                     images.append(base64.b64decode(block["image_url"]["url"].split(",")[1]))
                     content.append(f"[附图 {len(images)}]")
         history.append(["tool", content])
-    assert len(threads) == len(calls)
-    print("Verified", len(threads), "isolated CLI threads")
+    assert len(calls) in (len(threads), direct)
+    print("Verified", len(calls), "direct requests" if direct else "historical CLI threads")
 
 
 if __name__ == "__main__":

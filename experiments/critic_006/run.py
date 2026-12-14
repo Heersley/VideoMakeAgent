@@ -10,9 +10,9 @@ from pathlib import Path
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from critic.harness import ROLE, run_agent
+from critic.inference import InferenceModel, settings
 from critic.screening import legacy_film, media_tools
 from experiments.critic_001.prepare import save, sheets
-from experiments.critic_005.cli_model import CliModel
 from experiments.critic_006.prepare import movies
 
 TASK = "请独立评审这两部作品。用户偏好是作品面向观众，优先整体质量、艺术表现与创意，阅读体验其次。"
@@ -32,7 +32,7 @@ def overview(films):
 
 
 def judge(root, content, tools):
-    model = CliModel(work=root / "calls", action_budget=LIMIT if tools else 0)
+    model = InferenceModel(work=root / "calls", action_budget=LIMIT if tools else 0)
     if tools:
         messages = run_agent(model, content, tools, limit=LIMIT)
     else:
@@ -43,9 +43,6 @@ def judge(root, content, tools):
 
 
 def inputs(library, batch):
-    for name in ("context", "access"):
-        if not (batch / name / "raw.md").is_file():
-            raise ValueError("Run and check the isolation probes first")
     folder = batch / "private"
     mapping = json.loads((folder / "mapping.json").read_bytes())
     if list(mapping) != ["A", "B"] or sorted(mapping.values()) != [0, 1]:
@@ -62,6 +59,7 @@ if __name__ == "__main__":
     parser.add_argument("batch", type=Path)
     args = parser.parse_args()
     batch = args.batch.resolve()
+    settings()
     content, tools = inputs(args.library, batch)
     trials = batch / "trials"
     trials.mkdir()

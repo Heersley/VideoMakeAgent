@@ -8,9 +8,9 @@ from langchain_core.messages import messages_to_dict
 
 from critic.dialogue import seal
 from critic.harness import run_agent
+from critic.inference import InferenceModel, settings
 from critic.screening import Film, media_tools
 from experiments.critic_001.prepare import save, sheets
-from experiments.critic_005.cli_model import CliModel
 from tools.render_text import make_screen_lookup
 from tools.text_review import sha256
 
@@ -19,9 +19,6 @@ LIMIT = 5
 
 
 def screen(batch, video, drawn):
-    for check in ("context", "access"):
-        if not (batch / check / "raw.md").is_file():
-            raise ValueError("Run and verify both isolation probes first")
     source = sha256(video), sha256(drawn)
     film = Film(video, make_screen_lookup(drawn, video=video))
     pages, seconds = sheets(video, "A", 3)
@@ -34,7 +31,7 @@ def screen(batch, video, drawn):
     trial = batch / "trial"
     trial.mkdir()
     save(trial / "overview.json", seconds)
-    model = CliModel(work=trial / "calls", action_budget=LIMIT)
+    model = InferenceModel(work=trial / "calls", action_budget=LIMIT)
     messages = run_agent(model, content, media_tools({"A": film}), limit=LIMIT)
     save(trial / "messages.json", messages_to_dict(messages))
     actions = [call for m in messages for call in getattr(m, "tool_calls", [])]
@@ -51,4 +48,5 @@ if __name__ == "__main__":
     for key in ("batch", "video", "drawn"):
         parser.add_argument(key, type=Path)
     args = parser.parse_args()
+    settings()
     screen(args.batch.resolve(), args.video, args.drawn)

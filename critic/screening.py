@@ -7,7 +7,7 @@ from typing import Callable
 
 import cv2
 
-from critic.harness import frame_blocks
+from critic.harness import _register_media, frame_blocks
 from tools.text_review import sha256
 
 
@@ -69,4 +69,4 @@ def media_tools(films: dict[str, Film]):
             return {"error": "作品编号或关键词不可用。"}
         return films[film].lookup(query)
 
-    return [inspect_frame, inspect_clip, find_screen_text]
+    return _register_media(inspect_frame, inspect_clip, find_screen_text)

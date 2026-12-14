@@ -3,8 +3,7 @@
 import argparse
 import json
 import sqlite3
-import sys
-from contextlib import closing, redirect_stdout
+from contextlib import closing
 from pathlib import Path
 
 from langchain_core.messages import (
@@ -15,8 +14,8 @@ from langchain_core.messages import (
 )
 
 from critic.harness import ROLE, run_turn
+from critic.inference import InferenceModel
 from critic.screening import Film, media_tools
-from experiments.critic_005.cli_model import CliModel
 from tools.render_text import make_screen_lookup
 from tools.text_review import sha256
 
@@ -26,17 +25,17 @@ DIALOGUE = ROLE + (
 )
 
 
-class DialogueModel(CliModel):
+class DialogueModel(InferenceModel):
     def protocol(self, remaining):
         return (
-            "禁止调用宿主工具、访问文件或委派。只返回一行 JSON。"
+            "只返回一行 JSON。"
             '回复 {"final":"回复内容"}，向 Director 提问 {"question":"问题"}，'
             '或调用 {"action":"动作名","args":{参数名:参数值}}。'
             f"本轮剩余动作上限 {remaining}。\n"
         )
 
     def parse_answer(self, answer, schemas):
-        if set(answer) == {"question"}:
+        if isinstance(answer, dict) and set(answer) == {"question"}:
             question = answer["question"]
             if isinstance(question, str) and question.strip():
                 return AIMessage(content=question, additional_kwargs={"question": True})
@@ -158,9 +157,7 @@ def main():
     choice.add_argument("--say")
     choice.add_argument("--history", action="store_true")
     args = parser.parse_args()
-    # CLI adapter progress belongs on stderr. Keep stdout parseable by the Director.
-    with redirect_stdout(sys.stderr):
-        result = history(args.folder) if args.history else discuss(args.folder, args.say)
+    result = history(args.folder) if args.history else discuss(args.folder, args.say)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 

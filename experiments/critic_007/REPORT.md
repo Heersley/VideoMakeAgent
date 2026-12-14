@@ -33,15 +33,12 @@
 python -m experiments.critic_007.audit .local/f4ab372c910e/trial .local/derivative/v1/derivative.mp4 .local/derivative/v1/drawn.json
 ```
 
-以下命令只用于另开一次实验，会消耗模型用量。先按[实验说明](../../docs/EXPERIMENTS.md)核对探针记录。原批次不可覆盖。
+以下命令只用于另开一次实验，会消耗模型用量。当前入口已切换为[直连推理](../../critic/README.md)，不再启动历史 CLI 或使用其探针。原批次不可覆盖。
 
 ```powershell
 $env:LANGSMITH_TRACING = 'false'
 $env:LANGCHAIN_TRACING_V2 = 'false'
 $batch = '.local/' + [guid]::NewGuid().ToString('N').Substring(0,12)
 New-Item -ItemType Directory -Path $batch
-python experiments/critic_001/review.py probe $batch
-Get-Content "$batch/context/raw.md","$batch/access/raw.md" -Encoding utf8
-# 核对后再运行
 python -m experiments.critic_007.run $batch .local/derivative/v1/derivative.mp4 .local/derivative/v1/drawn.json
 ```

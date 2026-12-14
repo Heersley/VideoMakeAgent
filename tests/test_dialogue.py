@@ -47,14 +47,10 @@ class DialogueTest(unittest.TestCase):
         self.video = self.batch / "media/clip.mp4"
         self.drawn = self.video.with_name("drawn.json")
         render(self.video.parent, False, ImageFont.load_default(size=32))
-        for name in ["context", "access"]:
-            folder = self.batch / name
-            folder.mkdir()
-            (folder / "raw.md").write_text("offline fixture")
 
     def first_review(self):
         model = Observer(responses=[AIMessage(content="independent finding")])
-        with patch("experiments.critic_007.run.CliModel", return_value=model):
+        with patch("experiments.critic_007.run.InferenceModel", return_value=model):
             screen(self.batch, self.video, self.drawn)
         self.assertEqual([m.type for m in model.seen[0]], ["system", "human"])
         self.assertEqual(model.seen[0][0].content, ROLE)
