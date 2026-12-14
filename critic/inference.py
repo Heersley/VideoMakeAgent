@@ -1,4 +1,4 @@
-"""A single stateless multimodal inference request. No agent CLI or hosted tools."""
+"""Explicit inference transports for the same Critic action protocol."""
 
 import base64
 import json
@@ -16,10 +16,20 @@ from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
+from critic import codex_isolated
 from critic.harness import MEDIA_NAMES
 
 
 def settings():
+    backend = os.getenv("VMA_CRITIC_BACKEND", "").strip()
+    if backend == "codex_isolated":
+        return backend, codex_isolated.settings()
+    if backend == "api":
+        return backend, _api_settings()
+    raise RuntimeError("Set VMA_CRITIC_BACKEND explicitly to api or codex_isolated")
+
+
+def _api_settings():
     endpoint = os.getenv("VMA_CRITIC_URL", "").strip()
     model = os.getenv("VMA_CRITIC_MODEL", "").strip()
     if not endpoint or not model:
@@ -39,7 +49,10 @@ def settings():
 
 
 def infer(role, prompt, images, result):
-    endpoint, model = settings()
+    backend, config = settings()
+    if backend == "codex_isolated":
+        return codex_isolated.infer(*config, prompt, images, result)
+    endpoint, model = config
     key = os.getenv("VMA_CRITIC_API_KEY")
     headers = {"Authorization": f"Bearer {key}"} if key else {}
     protocol, packet = prompt.split("\n", 1)

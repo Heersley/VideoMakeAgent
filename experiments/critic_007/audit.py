@@ -49,7 +49,7 @@ def audit(trial, video, drawn):
         prompt = (response / "prompt.txt").read_text(encoding="utf-8")
         packet = json.loads(prompt.split("\n", 1)[1])
         assert {s["name"] for s in packet["available_actions"]} == (
-            set() if direct and i == LIMIT else set(tools)
+            set() if (direct or info.get("transport") == "codex_isolated") and i == LIMIT else set(tools)
         )
         assert [[h["role"], h["content"]] for h in packet["history"]] == history
         assert [c for h in packet["history"] for c in h["calls"]] == result["actions"][:i]
@@ -77,7 +77,7 @@ def audit(trial, video, drawn):
                     content.append(f"[附图 {len(images)}]")
         history.append(["tool", content])
     assert len(calls) in (len(threads), direct)
-    print("Verified", len(calls), "direct requests" if direct else "historical CLI threads")
+    print("Verified", len(calls), "direct requests" if direct else "CLI threads")
 
 
 if __name__ == "__main__":

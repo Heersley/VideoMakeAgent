@@ -2,17 +2,48 @@
 
 [LangChain 入口](harness.py) · [多作品工具](screening.py) · [开放评审调用](../experiments/critic_006/run.py) · [离线测试](../tests/test_critic_harness.py)
 
-VideoMakeAgent 的创作与导演继续使用现有宿主。仅在独立 Critic 中使用 [LangChain](https://docs.langchain.com/oss/python/langchain/overview) 驱动模型与[工具](https://docs.langchain.com/oss/python/langchain/tools)循环。每次评审独立运行，不保存 [LangGraph](https://docs.langchain.com/oss/python/langgraph/overview) 检查点，不支持断线续跑。单轮预算用尽时，直连适配器清空可选动作并拒绝继续调用。
+VideoMakeAgent 的创作与导演继续使用现有宿主。仅在独立 Critic 中使用 [LangChain](https://docs.langchain.com/oss/python/langchain/overview) 驱动模型与[工具](https://docs.langchain.com/oss/python/langchain/tools)循环。每次评审独立运行，不保存 [LangGraph](https://docs.langchain.com/oss/python/langgraph/overview) 检查点，不支持断线续跑。单轮预算用尽时，适配器清空可选动作并拒绝继续调用。
 
-## 可执行权限
+## 选择推理后端
 
-首评和讨论走同一个[纯推理适配器](inference.py)，不启动 Codex CLI、MCP 或其他 Agent 宿主。请求只含模型名、消息和流式开关。模型可以输出一条 JSON 动作建议。LangChain 仅执行由本地观察工具工厂注册的函数，检查名称、参数和预算。模型无权选择路径。对话中的反问是文本响应。这里约束的是模型的执行通道，Python 程序、所选推理服务及其管理者仍需可信。
+首评和讨论共用[推理适配器](inference.py)。运行 005–007 或继续讨论前，必须在当前进程显式设置 `VMA_CRITIC_BACKEND`。未选择、配置错误、推理失败或审计失败都会停止，两个方向都不回退。关闭 LangSmith 跟踪，仅向获准的服务发送当前批次的图像和历史。不要提交凭据、原片或讨论记录。
 
-运行 005–007 或继续讨论前，在当前进程设置以下变量。不要把凭据、作品或讨论记录提交到 Git。
+两个后端都只给 Harness 提交 JSON 文本。首评可返回 `final` 或 `action` 和 `args`，讨论还可返回 `question`。LangChain 仅执行本地观察工具工厂注册的函数，检查名称、参数及预算。可用工具限于 `inspect_frame`、`inspect_clip`、`find_screen_text` 的子集。文件由主持人绑定，模型无法通过工具指定路径。
+
+### 纯 API
+
+```powershell
+$env:VMA_CRITIC_BACKEND = 'api'
+$env:VMA_CRITIC_URL = 'http://127.0.0.1:8000/v1/chat/completions'
+$env:VMA_CRITIC_MODEL = 'your-vision-model'
+```
 
 - `VMA_CRITIC_URL` 为经授权的纯视觉推理服务的完整 Chat Completions URL，如 `http://127.0.0.1:8000/v1/chat/completions`。仅回环地址支持 HTTP。服务须接受内嵌 JPEG 并返回文本，不能是另带工具的 Agent 网关。
-- `VMA_CRITIC_MODEL` 为该服务的视觉模型名。`VMA_CRITIC_API_KEY` 按需设置，使用 Bearer 认证。不会读取 Codex 登录信息或回退到 CLI。关闭 LangSmith 跟踪，仅向获准接收该批次图片与历史的服务发送请求。
-- 历史 001–004 的 CLI 复现实验与当前 Critic 分开。旧 CLI 探针不能证明宿主工具完全不可用。旧会话可离线读历史，继续讨论时会向所选服务重发首评材料。
+- `VMA_CRITIC_MODEL` 为该服务的视觉模型名。`VMA_CRITIC_API_KEY` 按需设置，使用 Bearer 认证。请求只含模型名、消息和流式开关。拒绝原生工具调用，不启动 CLI 或读取 Codex 登录信息。
+
+### Codex 订阅
+
+```powershell
+$env:VMA_CRITIC_BACKEND = 'codex_isolated'
+codex login status
+```
+
+本机实测 Windows 原生 `codex.exe` 0.177.4，使用 ChatGPT 文件登录。优先读取 `CODEX_HOME/auth.json`，未设置时使用 `~/.codex/auth.json`。只支持该登录方式，不使用 API 密钥或系统钥匙串。临时登录状态不会写回原目录。CLI 自行选择订阅模型，不读取 `VMA_CRITIC_MODEL`。登录失效时先在宿主恢复登录。
+
+[进程适配器](codex_isolated.py) 每次推理启动一个新进程。同一次观察动作前后也分别启动。实际命令如下，按图片数重复 `-i`，无图时省略，UTF-8 提示从标准输入传入。
+
+```text
+codex exec --sandbox read-only --json --skip-git-repo-check --ephemeral --ignore-rules --strict-config -i frame_001.jpg -- -
+```
+
+1. **工作区**。拒绝位于仓库内的临时根目录。每次新建空的工作目录，仅写入按顺序解码的匿名 JPEG。发送前检查含工具返回值的完整提示，发现仓库绝对路径就停止。检查覆盖大小写、斜杠和 JSON 转义的反斜杠，无法识别画面中的文字或任意编码的路径。
+2. **独立配置**。单独可写的 `CODEX_HOME` 初始只含鉴权文件和新生成的 [配置](https://learn.chatgpt.com/docs/config-file/config-reference)。使用空的 MCP 表，关闭应用、插件、钩子、记忆、宿主技能发现、子代理和历史持久化。忽略项目说明及用户、项目执行规则。子进程只继承必要的系统与代理变量，用户目录和临时文件指向本轮目录。进程退出、关闭句柄后在 `finally` 清理，Windows 文件占用时有限重试，清理失败报错。
+3. **工具权限**。使用只读沙箱默认的禁网策略，关闭审批提权、网页搜索、Shell、统一执行、Code Mode 宿主及额外视觉工具。Windows 显式选择 [MXC](https://learn.chatgpt.com/docs/windows/windows-sandbox)，要求本机支持，不配置弱化回退。限制作用于沙箱内命令。CLI 本身仍须联网向模型服务认证和提交材料，并在临时主目录写入运行状态。
+4. **实时审计**。逐行只接受 `thread.started`、`turn.started`、单条最终文本 `item.completed`、`turn.completed`，再检查流结束及退出码。0.177.4 可在回合开始前发一条 Code Mode 已禁用的配置通知，按完整事件精确匹配一次。原生工具、未知或畸形事件、额外消息、截断流一律阻断，终止仍在运行的进程。成功记录含 `events.jsonl` 和 `run.json`。失败时保留已通过的事件前缀，隔离违规写入 `inspect`，不将输出交给 Harness。版本变化时先核实新事件格式。
+
+**安全边界**。空目录和路径检查减少材料泄漏，只读策略仍可能允许读取其他文件。事件审计只能发现 CLI 已报告的行为，无法撤销已经发生的副作用。零原生工具事件不能证明宿主没有其他能力。仍需信任本地程序、CLI、机器级策略及推理服务。严格盲评可再用容器或独立虚拟机隔开仓库、用户文件及凭据，限制服务出口，未经核验的结果标为非盲。历史 001–004 的 CLI 复现实验独立于本适配器。
+
+### 共用调用方式
 
 ```python
 from pathlib import Path
@@ -45,12 +76,12 @@ python -m critic.dialogue "$batch/discussion" --history
 
 每条消息发起一轮，标准输出为 JSON。kind 为 question 时，Director 用下一次 --say 回答。reply 表示回复，也可继续追问。--history 只读双方对话，不调用模型。每轮可重新使用五次原片观察工具，调用方只发送希望 Critic 知道的文字。Director 与 Critic 之间无需常驻消息服务器。
 
-每轮校验首评材料、恢复首评及讨论消息，成功后单独提交该轮。推理请求记录保存在 discussion/calls。历史与图片会重发，长会话会增加开销。使用本机绝对路径，保持原片、绘字清单和首评记录在原位。当前支持跨进程逐轮续谈，不支持正在推理时插话或后台主动推送。
+每轮校验首评材料、恢复首评及讨论消息，成功后单独提交该轮。SQLite 保存材料路径、摘要和后续讨论消息，须保留原片、绘字清单及 trial 下的 messages.json、raw.md、result.json。首评与讨论的请求附件、提示和运行记录分别保存在 trial/calls 和 discussion/calls，独立于临时目录。历史与图片会重发，长会话会增加开销。当前支持跨进程逐轮续谈，不支持正在推理时插话、后台主动推送或自动跨作品学习。
 
 ## 联调边界
 
 - 精确跳转仅支持恒定帧率（CFR）。OpenCV 解码后严格核对帧号。外部参考片若为可变帧率（VFR），按平均帧率换算的秒数可能偏离实际显示时间，不能据此断言某一时刻缺少内容。
-- 用本地模拟服务验证请求和回填流程。真实模型的图像理解、服务端权限和计费取决于所选服务，首次联调先使用非私有样片。
+- 纯 API 用本地模拟服务验证请求和回填流程。Codex 使用 005 的合成样片走 007 首评，封存后再追问复看单帧。用量和计费以所选服务为准。
 
 ## 本机验证
 
@@ -63,7 +94,7 @@ $py = '.local/critic-env/Scripts/python.exe'
 & $py -m unittest discover -s tests -v
 ```
 
-[实验 005](../experiments/critic_005/REPORT.md) 的技术样片可用于直连联调。需要已配置的推理服务和支持中文的字体。默认字体为 Windows 微软雅黑，可用 `--font` 指定其他字体。
+[实验 005](../experiments/critic_005/REPORT.md) 的技术样片可用于双后端联调。先按上文选择并配置一个后端。默认字体为 Windows 微软雅黑，可用 `--font` 指定其他字体。
 
 ```powershell
 $env:LANGSMITH_TRACING = 'false'

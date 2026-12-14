@@ -1,22 +1,25 @@
-"""Loopback-only integration test with a deterministic, non-agent model endpoint."""
+"""Offline inference checks with a loopback API and simulated CLI event streams."""
 
+import base64
 import importlib.util
 import json
 import os
 import tempfile
 import threading
+import tomllib
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 HAS_CHAIN = importlib.util.find_spec("langchain") is not None
 if HAS_CHAIN:
     from PIL import ImageFont
 
+    from critic import codex_isolated as cli
     from critic.dialogue import discuss, history
     from critic.harness import run_agent
-    from critic.inference import InferenceModel
+    from critic.inference import InferenceModel, infer
     from critic.screening import Film, media_tools
     from experiments.critic_005.run import render
     from experiments.critic_007.audit import audit
@@ -63,6 +66,7 @@ class InferenceTest(unittest.TestCase):
         self.addCleanup(server.shutdown)
         env = patch.dict(
             os.environ,
+            VMA_CRITIC_BACKEND="api",
             VMA_CRITIC_URL=f"http://127.0.0.1:{server.server_port}/v1/chat/completions",
             VMA_CRITIC_MODEL="loopback",
             VMA_CRITIC_API_KEY="test-only-secret",
@@ -147,3 +151,222 @@ class InferenceTest(unittest.TestCase):
             )
         prompt = self.server.requests[-1]["messages"][1]["content"][0]["text"]
         self.assertEqual(json.loads(prompt)["available_actions"], [])
+
+
+@unittest.skipUnless(HAS_CHAIN, "requires LangChain")
+class IsolatedInferenceTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.auth = self.root / "auth.json"
+        self.auth.write_text('{"auth_mode":"chatgpt","tokens":{"id_token":"fake"}}')
+        (self.root / "config.toml").write_text("[mcp_servers.forbidden]")
+        (self.root / "AGENTS.md").write_text("unrelated")
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                VMA_CRITIC_BACKEND="codex_isolated",
+                VMA_CRITIC_URL="https://unused.invalid",
+                VMA_CRITIC_MODEL="unused",
+                VMA_CRITIC_API_KEY="private",
+                OPENAI_API_KEY="private",
+                CODEX_THREAD_ID="private",
+                CODEX_HOME=str(self.root),
+            )
+        )
+        self.enterContext(patch("httpx.Client", side_effect=AssertionError("API fallback")))
+        self.which = self.enterContext(patch("shutil.which", return_value="codex.exe"))
+        self.launch = self.enterContext(patch("subprocess.Popen", side_effect=self.spawn))
+        self.roots = []
+        self.images = []
+        self.prompt = "只返回 JSON\n{}"
+        self.events = [
+            {"type": "thread.started", "thread_id": "one"},
+            {"type": "turn.started"},
+            {
+                "type": "item.completed",
+                "item": {
+                    "id": "i",
+                    "type": "agent_message",
+                    "phase": "final_answer",
+                    "text": '{"final":"测试"}',
+                },
+            },
+            {"type": "turn.completed", "usage": {"input_tokens": 1}},
+        ]
+
+    def spawn(self, cmd, *, cwd, env, stdin, **kwargs):
+        home = Path(env["CODEX_HOME"])
+        self.roots.append(cwd.parent)
+        self.assertFalse(cwd.resolve().is_relative_to(cli.REPO))
+        self.assertNotEqual(home, self.root)
+        self.assertEqual(home.parent, cwd.parent)
+        self.assertEqual({p.name for p in home.iterdir()}, {"config.toml", "auth.json"})
+        self.assertEqual(
+            json.loads((home / "auth.json").read_bytes()), json.loads(self.auth.read_bytes())
+        )
+        (home / "lock").touch()
+        cfg = tomllib.loads((home / "config.toml").read_text(encoding="utf8"))
+        self.assertEqual(cfg["mcp_servers"], {})
+        self.assertEqual(cfg["history"]["persistence"], "none")
+        self.assertEqual(cfg["approval_policy"], "never")
+        self.assertEqual(cfg["web_search"], "disabled")
+        if os.name == "nt":
+            self.assertEqual(cfg["windows"]["sandbox"], "mxc")
+            self.assertEqual(env["SYSTEMDRIVE"], os.environ["SYSTEMDRIVE"])
+        self.assertTrue(cfg["features"]["skip_host_skill_discovery"])
+        self.assertFalse(cfg["agents"]["enabled"])
+        for key in (
+            "apps",
+            "hooks",
+            "plugins",
+            "memories",
+            "shell_tool",
+            "unified_exec",
+            "multi_agent_v2",
+            "code_mode_host",
+        ):
+            self.assertFalse(cfg["features"][key])
+        self.assertNotIn("private", env.values())
+        self.assertNotIn("private", cmd)
+        self.assertFalse(kwargs["shell"])
+        self.assertEqual(cmd[1], "exec")
+        self.assertEqual(cmd[cmd.index("--sandbox") + 1], "read-only")
+        for flag in (
+            "--json",
+            "--skip-git-repo-check",
+            "--ephemeral",
+            "--strict-config",
+            "--ignore-rules",
+        ):
+            self.assertIn(flag, cmd)
+        self.assertEqual(cmd[-2:], ["--", "-"])
+        self.assertEqual(stdin.read().decode("utf8"), self.prompt)
+        names = [f"frame_{n:03d}.jpg" for n in range(1, len(self.images) + 1)]
+        self.assertEqual(sorted(p.name for p in cwd.iterdir()), names)
+        self.assertEqual([cmd[i + 1] for i, x in enumerate(cmd) if x == "-i"], names)
+        for name, url in zip(names, self.images):
+            self.assertEqual((cwd / name).read_bytes(), base64.b64decode(url.split(",")[1]))
+        proc = self.proc = MagicMock()
+        proc.__enter__.return_value = proc
+        proc.wait.return_value = 0
+        proc.poll.return_value = None
+        proc.stdout = (
+            e if isinstance(e, bytes) else (json.dumps(e) + "\n").encode() for e in self.events
+        )
+        return proc
+
+    def call(self):
+        result = self.root / f"result-{len(self.roots)}"
+        try:
+            return infer("role", self.prompt, self.images, result)
+        finally:
+            self.assertTrue(all(not r.exists() for r in self.roots))
+
+    def test_fresh_empty_cwd_minimal_home_and_anonymous_frames(self):
+        self.assertEqual(self.call(), {"final": "测试"})
+        self.images = ["data:image/jpeg;base64,YQ==", "data:image/jpeg;base64,Yg=="]
+        self.assertEqual(self.call(), {"final": "测试"})
+        self.assertNotEqual(*self.roots)
+        self.assertEqual(json.loads((self.root / "result-1/run.json").read_bytes())["inspect"], [])
+
+    def test_block_first_native_event_without_reading_next_line(self):
+        for kind in (
+            "command_execution",
+            "file_change",
+            "mcp_tool_call",
+            "web_search",
+            "collab_tool_call",
+            "image_generation",
+            "read_file",
+            "function_call",
+            "unknown",
+        ):
+            for stage in ("item.started", "item.updated", "item.completed"):
+                with self.subTest(kind=kind, stage=stage):
+
+                    def events(stage=stage, kind=kind):
+                        yield {"type": "thread.started", "thread_id": "one"}
+                        yield {"type": "turn.started"}
+                        yield {"type": stage, "item": {"type": kind}}
+                        self.fail("read past a forbidden event")
+
+                    self.events = events()
+                    with self.assertRaises(cli.IsolationViolation):
+                        self.call()
+                    self.proc.kill.assert_called_once()
+        self.assertFalse(list(self.root.glob("result-*/raw.md")))
+
+    def test_incomplete_extra_or_malformed_stream(self):
+        good = self.events
+        for self.events in (
+            good[:-1],
+            good + [{"type": "tool.started"}],
+            good + [b"bad\n"],
+            [b'{"type":"tool.started","type":"thread.started","thread_id":"one"}\n', *good[1:]],
+            good[:2] + [dict(good[2], item=dict(good[2]["item"], tool_calls=[{}]))] + good[3:],
+        ):
+            with self.assertRaises(cli.IsolationViolation):
+                self.call()
+        self.assertFalse(list(self.root.glob("result-*/raw.md")))
+
+    def test_only_exact_pre_turn_disabled_notice(self):
+        good = self.events
+        notice = cli.CODE_MODE_DISABLED
+        self.events = [good[0], notice, *good[1:]]
+        self.assertEqual(self.call(), {"final": "测试"})
+        for self.events in (
+            [good[0], notice, notice, *good[1:]],
+            [good[0], dict(notice, item=dict(notice["item"], message="other")), *good[1:]],
+            [*good[:2], notice, *good[2:]],
+        ):
+            with self.assertRaises(cli.IsolationViolation):
+                self.call()
+
+    def test_block_repository_paths_including_nested_tool_json(self):
+        for path in (str(cli.REPO), cli.REPO.as_posix().upper(), json.dumps(str(cli.REPO))):
+            self.prompt = "protocol\n" + json.dumps(
+                {"history": [{"role": "tool", "content": [path]}]}
+            )
+            with self.assertRaises(cli.IsolationViolation):
+                self.call()
+        self.launch.assert_not_called()
+
+    def test_missing_cli_or_login_never_falls_back(self):
+        self.which.return_value = None
+        with self.assertRaisesRegex(RuntimeError, "CLI"):
+            self.call()
+        self.which.return_value = "codex.exe"
+        self.auth.write_text('{"auth_mode":"apikey","OPENAI_API_KEY":"private"}')
+        with self.assertRaisesRegex(RuntimeError, "ChatGPT"):
+            self.call()
+        self.auth.unlink()
+        with self.assertRaisesRegex(RuntimeError, "auth.json"):
+            self.call()
+        for backend in ("", "auto", "codex"):
+            with (
+                patch.dict(os.environ, VMA_CRITIC_BACKEND=backend),
+                self.assertRaisesRegex(RuntimeError, "VMA_CRITIC_BACKEND"),
+            ):
+                self.call()
+        self.launch.assert_not_called()
+
+    def test_launch_failure_cleans_up_and_stops(self):
+        def fail(cmd, *, cwd, env, **kwargs):
+            self.roots.append(cwd.parent)
+            self.assertTrue((Path(env["CODEX_HOME"]) / "auth.json").is_file())
+            raise OSError("launch failed")
+
+        self.launch.side_effect = fail
+        with self.assertRaisesRegex(OSError, "launch failed"):
+            self.call()
+        self.assertEqual(json.loads((self.root / "result-0/run.json").read_bytes())["exit_code"], 1)
+
+    def test_reject_temp_parent_in_project(self):
+        with (
+            patch("tempfile.gettempdir", return_value=str(cli.REPO)),
+            self.assertRaisesRegex(RuntimeError, "outside the repo"),
+        ):
+            self.call()
+        self.launch.assert_not_called()
