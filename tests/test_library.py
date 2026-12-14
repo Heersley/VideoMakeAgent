@@ -1,0 +1,241 @@
+"""Private-catalog and Director workflows, using only generated colors."""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import cv2
+import numpy as np
+from PIL import Image
+
+from creative_library.__main__ import parser, run
+from creative_library.access import approve, freeze, load_snapshot, revoke
+from creative_library.catalog import ingest, library, search, shot
+from creative_library.media import excerpt, interval, timing
+from creative_library.memory import recall, remember, withdraw
+from tools.text_review import sha256
+
+
+def stripe_movie(path, blue=10):
+    # Only the green middle second should be in the approved excerpt.
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 10, (160, 90))
+    try:
+        for color in [(blue, 0, 235), (blue, 235, 0), (235, 0, blue)]:
+            for _ in range(10):
+                writer.write(np.full((90, 160, 3), color, dtype=np.uint8))
+    finally:
+        writer.release()
+    return path
+
+
+def manifest(**fields):
+    return dict(
+        {
+            "work": "cycle",
+            "title": "HOST_TITLE",
+            "source": "HOST_SOURCE",
+            "summary": "HOST_SUMMARY",
+            "annotator": "HOST_ANNOTATOR",
+            "shots": [{"start": 1, "end": 2, "description": "影子 旋转轨迹 横向时间轴 HOST_NOTE"}],
+        },
+        **fields,
+    )
+
+
+class LibraryTest(unittest.TestCase):
+    def setUp(self):
+        Path(".local").mkdir(exist_ok=True)
+        tmp = tempfile.TemporaryDirectory(dir=".local")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.video = stripe_movie(self.root / "样片.mp4")
+        self.path = self.root / "data"
+
+    def cli(self, *args):
+        return run(parser().parse_args(["--root", str(self.path), *map(str, args)]))
+
+    def test_survey_ingest_search_view(self):
+        summary = self.cli("survey", self.video, "--samples", 3)
+        self.assertEqual(summary["duration"], 3)
+        self.assertTrue(Path(summary["sheet"]).is_file())
+        with self.assertRaises(ValueError):
+            self.cli("search", "*")
+        spec = self.root / "index.json"
+        spec.write_text(json.dumps(manifest()), encoding="utf-8-sig")
+        self.assertTrue(self.cli("import", self.video, spec)["changed"])
+        self.assertFalse(self.cli("import", self.video, spec)["changed"])
+        (result,) = self.cli("search", "怎么让旋转随着时间展开", "--work", "Ｃｙｃｌｅ")
+        self.assertEqual(result["visibility"], "private")
+        self.assertEqual(result["origin"], "local")
+        self.assertEqual(result["source"], "HOST_SOURCE")
+        self.assertNotIn("path", result)
+        self.assertFalse(self.cli("search", "旋转", "--work", "other"))
+        self.assertFalse(self.cli("search", "无匹配"))
+        preview = self.cli("view", result["shot"], "--samples", 3, "--clip")
+        with Image.open(preview["sheet"]) as sheet:
+            self.assertGreater(sheet.getpixel((224, 126))[1], 200)
+        self.assertEqual(timing(preview["silent_clip"]), (10, 10))
+        cap = cv2.VideoCapture(preview["silent_clip"])
+        try:
+            for _ in range(10):
+                self.assertGreater(cap.read()[1][:, :, 1].mean(), 200)
+        finally:
+            cap.release()
+        with self.assertRaises(FileExistsError):
+            excerpt(self.video, 0, 1, preview["silent_clip"])
+
+    def test_update_and_changed_file(self):
+        with library(self.path, create=True) as db:
+            ingest(db, self.video, manifest())
+            original = search(db, "*")[0]["shot"]
+            with self.assertRaises(ValueError):
+                ingest(db, self.video, manifest(title="changed"))
+            self.assertEqual(shot(db, original)["title"], "HOST_TITLE")
+            ingest(db, self.video, manifest(title="changed"), replace=True)
+            new = search(db, "*")[0]["shot"]
+            self.assertNotEqual(original, new)
+            self.video.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "changed"):
+                shot(db, new)
+
+    def test_reject_malformed_or_outside_ranges(self):
+        with library(self.path, create=True) as db:
+            for data in [
+                manifest(shots=[]),
+                manifest(source=" "),
+                manifest(visibility="shared"),
+                manifest(origin="private"),
+                manifest(visible="public"),
+                manifest(shots=manifest()["shots"] * 2),
+            ]:
+                with self.assertRaises(ValueError):
+                    ingest(db, self.video, data)
+            self.assertEqual(search(db, "*"), [])
+        for a, b in [(-1, 1), (0, 3.1), (1, 1), (0, float("nan")), (True, 2), (0.002, 0.003)]:
+            with self.assertRaises(ValueError):
+                interval(a, b, 10, 30)
+        self.assertEqual(interval(0.02, 0.22, 10, 30), (1, 3))
+        self.assertEqual(interval(1 / 30, 31 / 30, 30, 90), (1, 31))
+
+    def test_ranking_pagination_and_source_separation(self):
+        with library(self.path, create=True) as db:
+            ingest(
+                db,
+                self.video,
+                manifest(
+                    shots=[
+                        {"start": 0, "end": 1, "description": "曲线"},
+                        {"start": 1, "end": 2, "description": "曲线叠加"},
+                        {"start": 2, "end": 3, "description": "圆形遮罩"},
+                    ]
+                ),
+            )
+            self.assertEqual(search(db, "曲线叠加", limit=1)[0]["description"], "曲线叠加")
+            self.assertEqual(search(db, "曲线叠加", offset=1)[0]["description"], "曲线")
+            self.assertFalse(search(db, "SOURCE"))
+            self.assertFalse(search(db, "' OR 1=1 --"))
+            with self.assertRaises(ValueError):
+                search(db, "*", limit=-1)
+
+    def test_reference_permissions_and_reindex(self):
+        with library(self.path, create=True) as db:
+            for origin, visibility in [
+                ("local", "private"),
+                ("local", "public"),
+                ("external", "private"),
+            ]:
+                ingest(db, self.video, manifest(origin=origin, visibility=visibility), replace=True)
+                with self.assertRaisesRegex(ValueError, "public external"):
+                    approve(db, search(db, "*")[0]["shot"], ["光点"], "basis")
+            data = manifest(origin="external", visibility="public")
+            ingest(db, self.video, data, replace=True)
+            sid = search(db, "*")[0]["shot"]
+            for bad in [[], ["HOST_NOTE"], ["旋转", "/path"], [".."], ["优秀"], ["字幕"] * 13]:
+                with self.assertRaises(ValueError):
+                    approve(db, sid, bad, "basis")
+            with self.assertRaises(ValueError):
+                approve(db, sid, ["旋转"], " ")
+        with self.assertRaisesRegex(ValueError, "No eligible"):
+            freeze(self.path, self.root, "other", "target")
+        self.cli("approve", sid, "光点", "旋转", "--evidence", "authorized")
+        with library(self.path) as db:
+            ingest(db, self.video, data)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM approvals").fetchone()[0], 1)
+            ingest(db, self.video, dict(data, title="Updated"), replace=True)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM approvals").fetchone()[0], 0)
+
+    def test_same_work_other_version_and_current_hash_fail_closed(self):
+        with library(self.path, create=True) as db:
+            ingest(db, self.video, manifest(origin="external", visibility="public"))
+            approve(db, 1, ["时间轴"], "ok")
+        with self.assertRaisesRegex(ValueError, "No eligible"):
+            freeze(self.path, self.root, " ＣＹＣＬＥ ", "different-cut")
+        with self.assertRaisesRegex(ValueError, "Work ID"):
+            freeze(self.path, self.root, "other", sha256(self.video))
+        self.video.write_bytes(b"different now")
+        with self.assertRaisesRegex(ValueError, "missing or changed"):
+            freeze(self.path, self.root, "other", "different-cut")
+
+    def test_mixed_corpus_and_revoke(self):
+        with library(self.path, create=True) as db:
+            for i in range(4):
+                path = stripe_movie(self.root / f"{i}.mp4", blue=i * 45)
+                ingest(
+                    db,
+                    path,
+                    manifest(
+                        work=f"w{i}", visibility="public" if i < 3 else "private", origin="external"
+                    ),
+                )
+                if i < 2:
+                    approve(db, i + 1, ["图形"], "host-only")
+        digest = freeze(self.path, self.root, "w0", "target")
+        refs = load_snapshot(self.root, "target", digest)
+        self.assertEqual(len(refs), 1)
+        public, _ = refs[0]
+        self.assertEqual(set(public), {"duration", "tags", "film"})
+        self.assertEqual(public["duration"], 1)
+        self.assertEqual(public["tags"], "图形")
+        with library(self.path) as db:
+            revoke(db, 2)
+        self.assertEqual(load_snapshot(self.root, "target", digest), refs)
+        with self.assertRaisesRegex(ValueError, "No eligible"):
+            freeze(self.path, self.root, "w0", "target")
+        with self.assertRaisesRegex(ValueError, "Wrong reference"):
+            load_snapshot(self.root, "OTHER", digest)
+        with self.assertRaisesRegex(ValueError, "Unexpected"):
+            load_snapshot(self.root, "target", None)
+
+    def test_memory_separation_and_correction(self):
+        with library(self.path, create=True) as db:
+            for kind in ("feedback", "experience", "inference"):
+                remember(db, kind, "cycle", "蓝色", "evidence")
+            self.assertFalse(recall(db, "蓝色", kind="preference"))
+            with self.assertRaises(ValueError):
+                remember(db, "preference", "*", "蓝色", "guess")
+            with self.assertRaises(ValueError):
+                remember(db, "inference", "*", "蓝色", "guess")
+            with self.assertRaises(ValueError):
+                remember(db, "inference", "cycle", "蓝色", "guess", confirmed=True)
+            with self.assertRaises(ValueError):
+                remember(db, "preference", "cycle", "蓝色", "user", confirmed=True, supersedes=1)
+            first = remember(db, "preference", "*", "蓝色", "user", confirmed=True)
+            second = remember(
+                db, "preference", "*", "绿色", "user edit", supersedes=first, confirmed=True
+            )
+            self.assertEqual([m["id"] for m in recall(db, scope="*")], [second])
+            self.assertEqual(
+                [m["id"] for m in recall(db, scope="*", history=True)], [second, first]
+            )
+            with self.assertRaises(ValueError):
+                withdraw(db, first, "too late")
+            withdraw(db, second, "user changed their mind")
+        self.assertFalse(self.cli("recall", "--kind", "preference"))
+        self.assertEqual(len(self.cli("recall", "--kind", "preference", "--history")), 3)
+        self.assertEqual(len(self.cli("recall", "蓝色")), 3)
+        self.assertFalse(self.cli("search", "蓝色"))
+
+
+if __name__ == "__main__":
+    unittest.main()

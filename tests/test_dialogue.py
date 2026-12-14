@@ -16,7 +16,14 @@ if HAS_CHAIN:
     from PIL import ImageFont
     from pydantic import Field
 
-    from critic.dialogue import DIALOGUE, DialogueModel, discuss, history, seal
+    from critic.dialogue import (
+        DIALOGUE,
+        DialogueModel,
+        discuss,
+        history,
+        read_review,
+        seal,
+    )
     from critic.harness import ROLE
     from experiments.critic_005.run import render
     from experiments.critic_007.run import TASK, screen
@@ -67,6 +74,8 @@ class DialogueTest(unittest.TestCase):
 
     def test_gate_and_tamper(self):
         with self.assertRaises(ValueError):
+            read_review(self.session)
+        with self.assertRaises(ValueError):
             discuss(self.session, "before")
         self.assertFalse(self.session.exists())
         self.first_review()
@@ -81,6 +90,8 @@ class DialogueTest(unittest.TestCase):
         ]:
             original = path.read_bytes()
             path.write_bytes(original + b" ")
+            with self.assertRaisesRegex(ValueError, "changed"):
+                read_review(self.session)
             with self.assertRaisesRegex(ValueError, "changed"):
                 discuss(self.session, "after", model=Observer(responses=[]))
             path.write_bytes(original)

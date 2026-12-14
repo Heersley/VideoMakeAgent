@@ -6,10 +6,16 @@ import io
 import json
 from pathlib import Path
 
+from langchain_core.tools import StructuredTool
+from langchain_core.utils.function_calling import convert_to_openai_tool
+
+from critic import codex_isolated
 from critic.harness import ROLE
-from critic.screening import Film, media_tools
+from critic.references import screening_tools
+from critic.screening import Film
 from experiments.critic_001.visual import sheets
 from tools.render_text import make_screen_lookup
+from tools.text_review import sha256
 
 from .run import LIMIT, TASK, opening
 
@@ -19,8 +25,18 @@ def read(path):
 
 
 def audit(trial, video, drawn):
+    if not __debug__:
+        raise RuntimeError("Review audit requires Python assertions enabled")
     film = Film(video, make_screen_lookup(drawn, video=video))
-    tools = {fn.__name__: fn for fn in media_tools({"A": film})}
+    result = read(trial / "result.json")
+    bound = screening_tools(film, trial, sha256(video), result.get("references_sha256"))
+    tools = {fn.__name__: fn for fn in bound}
+    if "references_sha256" in result:
+        # Legacy trials used earlier descriptions. Check the entire new schema,
+        # including descriptions, to catch unintended guidance in reference runs.
+        schemas = [
+            convert_to_openai_tool(StructuredTool.from_function(fn))["function"] for fn in bound
+        ]
     images = []
     if (trial / "overview.json").exists():
         # Original 007 archives included three unsolicited sheets.
@@ -33,7 +49,6 @@ def audit(trial, video, drawn):
         initial = [TASK, "[附图 1]", "[附图 2]", "[附图 3]"]
     else:
         initial = opening(video)
-    result = read(trial / "result.json")
     # Archives created before budgets were recorded used five observations.
     limit = result.get("action_budget", 5)
     assert type(limit) is int and limit in (5, LIMIT)
@@ -54,10 +69,24 @@ def audit(trial, video, drawn):
             assert not info["inspect"]
             events = (response / "events.jsonl").read_bytes().splitlines()
             threads.add(json.loads(events[0])["thread_id"])
+            if info.get("transport") == "codex_isolated":
+                with (response / "events.jsonl").open("rb") as stream:
+                    raw, usage = codex_isolated._audit(stream, io.BytesIO())
+                assert raw.encode() == (response / "raw.md").read_bytes()
+                assert usage == info["usage"]
         prompt = (response / "prompt.txt").read_text(encoding="utf-8")
         packet = json.loads(prompt.split("\n", 1)[1])
+        if "references_sha256" in result:
+            assert packet["available_actions"] == (schemas if i < limit else [])
+            assert [h["name"] for h in packet["history"]] == [
+                None,
+                None,
+                *(name for c in result["actions"][:i] for name in (None, c["name"])),
+            ]
         assert {s["name"] for s in packet["available_actions"]} == (
-            set() if (direct or info.get("transport") == "codex_isolated") and i == limit else set(tools)
+            set()
+            if (direct or info.get("transport") == "codex_isolated") and i == limit
+            else set(tools)
         )
         assert [[h["role"], h["content"]] for h in packet["history"]] == history
         assert [c for h in packet["history"] for c in h["calls"]] == result["actions"][:i]

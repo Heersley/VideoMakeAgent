@@ -16,6 +16,8 @@
 
 ## 从本地测试开始
 
+Director 可用 [Creative Library](creative_library/README.md) 在本地为真实作品建立镜头索引，按需检索并观看片段。用户确认的偏好、具体反馈、创作记录和模型推测分别保存。新安装使用空库。可用 `python -m creative_library.demo .local/demo-refs` 生成三段合成参考，按需给独立 Critic 开放匿名检索。
+
 以下示例在仓库根目录用 Python 3.12 和 PowerShell 运行。测试自行生成合成样片，使用模拟模型，无需提供作品或模型密钥。
 
 ```powershell
@@ -39,4 +41,4 @@ New-Item -ItemType Directory -Path $batch
 Get-Content "$batch/trial/raw.md" -Encoding utf8
 ```
 
-首评完成后可选用[独立讨论会话](critic/README.md#discussion)。只读历史可使用 `--history`。请在本地保留原片、绘字记录及批次目录，不要提交凭据、私人作品或会话。
+首评封存后，Director 用 `python -m critic.dialogue "$batch/discussion" --review` 读取原评语，再决定是否开启[独立讨论](critic/README.md#discussion)。可发送消息或让 Critic 先选话题，双方都可以停止交流。请在本地保留原片、绘字记录及批次目录，不要提交凭据、私人作品或会话。

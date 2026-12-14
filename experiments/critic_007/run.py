@@ -4,10 +4,12 @@ from pathlib import Path
 
 from langchain_core.messages import messages_to_dict
 
+from creative_library.access import freeze
 from critic.dialogue import seal
 from critic.harness import DEFAULT_ACTION_BUDGET, run_agent
 from critic.inference import InferenceModel, settings
-from critic.screening import Film, duration, media_tools
+from critic.references import screening_tools
+from critic.screening import Film, duration
 from experiments.critic_001.visual import save
 from tools.render_text import make_screen_lookup
 from tools.text_review import sha256
@@ -20,19 +22,24 @@ def opening(video):
     return [TASK, f"作品编号 A，时长 {duration(video)} 秒。"]
 
 
-def screen(batch, video, drawn):
+def screen(batch, video, drawn, *, references=None, work=None):
+    if (references is None) != (work is None):
+        raise ValueError("Use --references and --work together")
     source = sha256(video), sha256(drawn)
     film = Film(video, make_screen_lookup(drawn, video=video))
     content = [{"type": "text", "text": text} for text in opening(video)]
     trial = batch / "trial"
     trial.mkdir()
+    snapshot = freeze(references, trial, work, source[0]) if references is not None else None
+    tools = screening_tools(film, trial, source[0], snapshot)
     model = InferenceModel(work=trial / "calls", action_budget=LIMIT)
-    messages = run_agent(model, content, media_tools({"A": film}), limit=LIMIT)
+    messages = run_agent(model, content, tools, limit=LIMIT)
     save(trial / "messages.json", messages_to_dict(messages))
     actions = [call for m in messages for call in getattr(m, "tool_calls", [])]
-    save(trial / "result.json", {
-        "action_budget": LIMIT, "actions": actions, "final": messages[-1].content
-    })
+    result = {"action_budget": LIMIT, "actions": actions, "final": messages[-1].content}
+    if snapshot:
+        result["references_sha256"] = snapshot
+    save(trial / "result.json", result)
     with (trial / "raw.md").open("xb") as f:
         f.write(messages[-1].content.encode("utf-8"))
     if source != (sha256(video), sha256(drawn)):
@@ -44,6 +51,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     for key in ("batch", "video", "drawn"):
         parser.add_argument(key, type=Path)
+    parser.add_argument("--references", type=Path, help="library root for approved external shots")
+    parser.add_argument("--work", help="shared work ID of all versions of the target")
     args = parser.parse_args()
     settings()
-    screen(args.batch.resolve(), args.video, args.drawn)
+    screen(args.batch.resolve(), args.video, args.drawn, references=args.references, work=args.work)

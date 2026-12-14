@@ -17,7 +17,7 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
 from critic import codex_isolated
-from critic.harness import DEFAULT_ACTION_BUDGET, MEDIA_NAMES
+from critic.harness import ACTION_NAMES, DEFAULT_ACTION_BUDGET
 
 
 def settings():
@@ -109,7 +109,7 @@ class InferenceModel(BaseChatModel):
 
     def bind_tools(self, tools, **kwargs):
         schemas = [convert_to_openai_tool(t)["function"] for t in tools]
-        if any(s["name"] not in MEDIA_NAMES for s in schemas):
+        if any(s["name"] not in ACTION_NAMES for s in schemas):
             raise ValueError("Unsupported Critic tool")
         return self.bind(schemas=schemas)
 
@@ -119,6 +119,9 @@ class InferenceModel(BaseChatModel):
             '{"action":"动作名","args":{参数名:参数值}}。'
             f"剩余动作上限 {remaining}。\n"
         )
+
+    def available_actions(self, role, observations):
+        return observations
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         root = self.work / uuid4().hex[:12]
@@ -151,13 +154,17 @@ class InferenceModel(BaseChatModel):
                     "name": m.name,
                 }
             )
+            if m.type == "ai" and "communication" in m.additional_kwargs:
+                history[-1]["communication"] = m.additional_kwargs["communication"]
         start = max((i for i, item in enumerate(history) if item["role"] == "human"), default=0)
         remaining = max(0, self.action_budget - sum(len(item["calls"]) for item in history[start:]))
-        schemas = kwargs.get("schemas", []) if remaining else []
-        data = {"available_actions": schemas, "history": history}
-        prompt = self.protocol(remaining) + json.dumps(data, ensure_ascii=False)
         if messages[0].type != "system" or not isinstance(messages[0].content, str):
             raise ValueError("Missing Critic role")
+        schemas = self.available_actions(
+            messages[0].content, kwargs.get("schemas", []) if remaining else []
+        )
+        data = {"available_actions": schemas, "history": history}
+        prompt = self.protocol(remaining) + json.dumps(data, ensure_ascii=False)
         answer = infer(messages[0].content, prompt, images, root / "response")
         msg = self.parse_answer(answer, schemas)
         return ChatResult(generations=[ChatGeneration(message=msg)])
@@ -174,7 +181,7 @@ class InferenceModel(BaseChatModel):
         if set(answer) != {"action", "args"} or not isinstance(answer["args"], dict):
             raise ValueError("Invalid action")
         name, args = answer["action"], answer["args"]
-        allowed = {s["name"]: s["parameters"] for s in schemas if s["name"] in MEDIA_NAMES}
+        allowed = {s["name"]: s["parameters"] for s in schemas if s["name"] in ACTION_NAMES}
         if not isinstance(name, str) or name not in allowed:
             raise ValueError("Unavailable action")
         props = allowed[name]["properties"]

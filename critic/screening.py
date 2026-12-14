@@ -18,6 +18,12 @@ from tools.text_review import sha256
 class Film:
     video: Path
     lookup: Callable[[str], dict]
+    expected: str | None = None
+
+    def checked_video(self):
+        if self.expected is not None and sha256(self.video) != self.expected:
+            raise RuntimeError("Reference media changed")
+        return self.video
 
 
 def _timing(video):
@@ -73,7 +79,7 @@ def media_tools(films: dict[str, Film]):
     def inspect_frame(film: str, second: float) -> list:
         """按作品编号和秒数查看一帧。"""
         try:
-            return frame_blocks(films[film].video, second)
+            return frame_blocks(films[film].checked_video(), second)
         except (ValueError, KeyError):
             return [{"type": "text", "text": "作品编号或秒数不可用。"}]
 
@@ -83,7 +89,7 @@ def media_tools(films: dict[str, Film]):
             return [{"type": "text", "text": "pages 可用 0（六帧）或 1 至 6（概览页数）。"}]
         if film not in films or not (math.isfinite(end) and 0 <= start < end):
             return [{"type": "text", "text": "作品编号或区间不可用。"}]
-        video = films[film].video
+        video = films[film].checked_video()
         blocks = []
         try:
             count, fps = _timing(video)

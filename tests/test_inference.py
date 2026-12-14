@@ -16,10 +16,20 @@ HAS_CHAIN = importlib.util.find_spec("langchain") is not None
 if HAS_CHAIN:
     from PIL import ImageFont
 
+    from creative_library.access import approve, revoke
+    from creative_library.catalog import ingest, library
+    from creative_library.memory import remember
     from critic import codex_isolated as cli
-    from critic.dialogue import discuss, history
+    from critic.dialogue import (
+        INVITATION,
+        discuss,
+        history,
+        message_critic,
+        read_review,
+    )
     from critic.harness import run_agent
     from critic.inference import InferenceModel, infer
+    from critic.references import screening_tools
     from critic.screening import Film, media_tools
     from experiments.critic_005.run import render
     from experiments.critic_007.audit import audit
@@ -99,7 +109,7 @@ class InferenceTest(unittest.TestCase):
         self.assertEqual(
             [len(b["messages"][1]["content"]) - 1 for b in self.server.requests], [0, 1, 7, 7, 7, 7]
         )
-        for body in self.server.requests:
+        for i, body in enumerate(self.server.requests):
             self.assertEqual(set(body), {"messages", "model", "stream"})
             self.assertEqual([m["role"] for m in body["messages"]], ["system", "user"])
             self.assertNotIn(str(self.root.name), json.dumps(body))
@@ -108,13 +118,74 @@ class InferenceTest(unittest.TestCase):
             data = json.loads(blocks[0]["text"])
             self.assertEqual(
                 {t["name"] for t in data["available_actions"]},
-                {"inspect_clip", "inspect_frame", "find_screen_text"},
+                {"inspect_clip", "inspect_frame", "find_screen_text"}
+                | ({"message_director"} if i >= 3 else set()),
             )
             self.assertTrue(
                 all(p["image_url"]["url"].startswith("data:image/jpeg;base64,") for p in blocks[1:])
             )
         self.assertIn("director answer", json.dumps(self.server.requests[-1]))
         self.assertNotIn("director answer", json.dumps(self.server.requests[0]))
+
+    def test_read_only_then_critic_initiative_and_silence(self):
+        folder = self.root / "discussion"
+        self.respond(final="independent")
+        screen(self.root, self.video, self.drawn)
+        self.assertEqual(read_review(folder), "independent")
+        self.assertEqual(history(folder), [])
+        self.assertEqual(len(self.server.requests), 1)
+        self.assertNotIn("message_director", str(self.server.requests[0]))
+        self.respond(action="message_director", args={"message": "Who is the audience?"})
+        result = message_critic(folder, INVITATION)
+        self.assertEqual(result, {"id": 1, "kind": "message", "critic": "Who is the audience?"})
+        self.respond(**{"pass": True})
+        result = message_critic(folder, "Beginners")
+        self.assertEqual(result, {"id": 2, "kind": "pass", "critic": ""})
+        self.assertEqual(len(self.server.requests), 3)
+        self.assertEqual([t["kind"] for t in history(folder)], ["message", "pass"])
+        self.assertIn("Who is the audience?", str(self.server.requests[-1]))
+        self.assertEqual(read_review(folder), "independent")
+        self.assertEqual(len(self.server.requests), 3)
+        self.respond(action="message_director", args={"message": "One more thought"})
+        self.assertEqual(message_critic(folder, "more?")["id"], 3)
+        latest = json.loads(self.server.requests[-1]["messages"][1]["content"][0]["text"])
+        self.assertEqual(latest["history"][-2]["communication"], "pass")
+        self.assertEqual(latest["history"][-2]["content"], [""])
+        audit(self.root / "trial", self.video, self.drawn)
+
+    def test_first_review_cannot_contact_or_pass(self):
+        for i, attempt in enumerate(
+            [
+                {"action": "message_director", "args": {"message": "hello"}},
+                {"question": "hello?"},
+                {"pass": True},
+            ]
+        ):
+            batch = self.root / str(i)
+            batch.mkdir()
+            self.respond(**attempt)
+            with self.assertRaises(ValueError):
+                screen(batch, self.video, self.drawn)
+            self.assertFalse((batch / "discussion").exists())
+            self.assertNotIn("message_director", str(self.server.requests[-1]))
+
+    def test_communication_rejects_extra_fields_and_blank_messages(self):
+        self.respond(final="sealed")
+        screen(self.root, self.video, self.drawn)
+        folder = self.root / "discussion"
+        for args in [
+            {"message": " "},
+            {"message": 42},
+            {"message": "ok", "recipient": "other"},
+            {},
+        ]:
+            self.respond(action="message_director", args=args)
+            with self.assertRaises(ValueError):
+                message_critic(folder, "hello")
+        self.respond(**{"pass": 1})
+        with self.assertRaises(ValueError):
+            message_critic(folder, "hello")
+        self.assertEqual(history(folder), [])
 
     def test_critic_can_start_with_text_then_request_overview(self):
         self.respond(action="find_screen_text", args={"film": "A", "query": "%"})
@@ -146,7 +217,10 @@ class InferenceTest(unittest.TestCase):
         for final in ("independent", "discussion"):
             for _ in range(10):
                 self.respond(action="find_screen_text", args={"film": "A", "query": "%"})
-            self.respond(final=final)
+            if final == "discussion":
+                self.respond(action="message_director", args={"message": final})
+            else:
+                self.respond(final=final)
         screen(self.root, self.video, self.drawn)
         trial = self.root / "trial"
         result = json.loads((trial / "result.json").read_bytes())
@@ -159,7 +233,9 @@ class InferenceTest(unittest.TestCase):
                 messages = self.server.requests[offset + i]["messages"]
                 self.assertIn(f"动作上限 {10 - i}。", messages[0]["content"])
                 packet = json.loads(messages[1]["content"][0]["text"])
-                self.assertEqual(bool(packet["available_actions"]), i < 10)
+                names = {item["name"] for item in packet["available_actions"]}
+                self.assertEqual("message_director" in names, offset > 0)
+                self.assertEqual(bool(names - {"message_director"}), i < 10)
                 if offset == 0:
                     self.assertNotIn("explain", str(packet))
 
@@ -189,6 +265,158 @@ class InferenceTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unregistered"):
             run_agent(self.model, "review", [inspect_frame])
         self.assertEqual(self.server.requests, [])
+
+    def reference(self):
+        ref = self.root / "private-name"
+        render(ref, True, ImageFont.load_default(size=32))
+        with library(self.root, create=True) as db:
+            ingest(
+                db,
+                ref / "clip.mp4",
+                {
+                    "title": "HOST_TITLE",
+                    "source": "HOST_SOURCE",
+                    "work": "HOST_WORK",
+                    "origin": "external",
+                    "visibility": "public",
+                    "shots": [{"start": 1, "end": 2, "description": "HOST_DIRECTOR"}],
+                },
+            )
+            remember(db, "feedback", "HOST_WORK", "HOST_REVIEW", "HOST_EVIDENCE")
+            approve(db, 1, ["几何", "光点"], "HOST_APPROVAL")
+
+    def test_reference_lookups_and_frozen_dialogue(self):
+        self.reference()
+        self.respond(action="search_reference", args={"query": "几何"})
+        self.respond(action="inspect_clip", args={"film": "R1234abcd", "start": 0, "end": 1})
+        self.respond(action="inspect_frame", args={"film": "R1234abcd", "second": 0.9})
+        self.respond(action="inspect_frame", args={"film": "A", "second": 0.9})
+        self.respond(final="independent")
+        self.respond(action="search_reference", args={"query": "*"})
+        self.respond(final="discussion")
+        with patch("creative_library.access.secrets.token_hex", return_value="1234abcd"):
+            screen(self.root, self.video, self.drawn, references=self.root, work="HOST_TARGET")
+        trial = self.root / "trial"
+        folder = self.root / "discussion"
+        with library(self.root) as db:
+            revoke(db, 1)
+        self.assertEqual(discuss(folder, "explain")["critic"], "discussion")
+        audit(trial, self.video, self.drawn)
+        packets = [r["messages"][1]["content"] for r in self.server.requests]
+        self.assertEqual([len(p) - 1 for p in packets], [0, 0, 6, 7, 8, 8, 8])
+        for i, packet in enumerate(packets):
+            body = json.loads(packet[0]["text"])
+            self.assertEqual(
+                {t["name"] for t in body["available_actions"]},
+                {"inspect_frame", "inspect_clip", "find_screen_text", "search_reference"}
+                | ({"message_director"} if i >= 5 else set()),
+            )
+            self.assertNotIn("HOST_", str(body))
+            self.assertNotIn(self.root.name, str(body))
+            self.assertNotIn("private-name", str(body))
+            if i < 5:
+                self.assertNotIn("explain", str(body))
+        self.assertNotIn("R1234abcd", str(packets[0]))
+        self.assertNotIn("光点", str(packets[0]))
+        hit = json.loads(json.loads(packets[1][0]["text"])["history"][-1]["content"][0])
+        self.assertEqual(
+            hit["matches"], [{"film": "R1234abcd", "tags": "光点 几何", "duration": 1}]
+        )
+        for file in [trial / "references/index.json", trial / "references/R1234abcd.mp4"]:
+            before = file.read_bytes()
+            file.write_bytes(before + b" ")
+            with self.assertRaisesRegex(ValueError, "changed"):
+                discuss(folder, "tamper")
+            with self.assertRaisesRegex(ValueError, "changed"):
+                audit(trial, self.video, self.drawn)
+            file.write_bytes(before)
+        self.assertEqual(len(self.server.requests), 7)
+        prompt = next((trial / "calls").glob("*/response/prompt.txt"))
+        prompt.write_bytes(
+            prompt.read_bytes().replace(b'"description": "', b'"description": "HOST_HINT ', 1)
+        )
+        with self.assertRaises(AssertionError):
+            audit(trial, self.video, self.drawn)
+
+    def test_interrupted_reference_turn_can_be_retried_without_partial_history(self):
+        self.reference()
+        self.respond(final="sealed")
+        screen(self.root, self.video, self.drawn, references=self.root, work="subject")
+        folder = self.root / "discussion"
+        with (
+            patch(
+                "critic.inference.infer",
+                side_effect=[
+                    {"action": "search_reference", "args": {"query": "几何"}},
+                    RuntimeError("Codex inference failed"),
+                ],
+            ),
+            self.assertRaisesRegex(RuntimeError, "Codex inference failed"),
+        ):
+            discuss(folder, "interrupted")
+        self.assertEqual(history(folder), [])
+        self.respond(action="search_reference", args={"query": "*"})
+        self.respond(action="message_director", args={"message": "recovered"})
+        self.assertEqual(
+            message_critic(folder, "retry"), {"id": 1, "kind": "message", "critic": "recovered"}
+        )
+        self.assertEqual(len(history(folder)), 1)
+        packet = self.server.requests[-1]["messages"][1]["content"][0]["text"]
+        self.assertNotIn("interrupted", packet)
+        self.assertIn("sealed", packet)
+        audit(self.root / "trial", self.video, self.drawn)
+
+    def test_reference_is_optional_and_constrained(self):
+        self.reference()
+        self.respond(final="enough")
+        screen(self.root, self.video, self.drawn, references=self.root, work="subject")
+        trial = self.root / "trial"
+        audit(trial, self.video, self.drawn)
+        snapshot = json.loads((trial / "result.json").read_bytes())["references_sha256"]
+        from tools.text_review import sha256
+
+        tools = screening_tools(Film(self.video, lambda _: {}), trial, sha256(self.video), snapshot)
+        frame, clip, lookup, search = tools
+        film = search("*")["matches"][0]["film"]
+        self.assertFalse(search("HOST_DIRECTOR")["matches"])
+        self.assertFalse(search("HOST_REVIEW")["matches"])
+        self.assertFalse(search("*", 5)["matches"])
+        self.assertIn("error", search("*", -1))
+        self.assertIn("error", search(" "))
+        self.assertIn("error", search("长" * 257))
+        self.assertIn("error", lookup(film, "x"))
+        self.assertEqual(len(frame(film, 1)), 1)
+        self.assertEqual(len(clip(film, -1, 1)), 1)
+        self.assertEqual(len(clip(film, 0, 1.01, 1)), 1)
+        self.assertEqual(len(frame("../clip.mp4", 0)), 1)
+        self.assertEqual(clip(film, 0, 1, 1)[0]["type"], "image_url")
+        (trial / "references" / f"{film}.mp4").write_bytes(b"changed")
+        with self.assertRaisesRegex(RuntimeError, "changed"):
+            frame(film, 0)
+
+    def test_reference_cannot_escalate_or_bypass_budget(self):
+        self.reference()
+        self.respond(action="search_reference", args={"query": "*"})
+        with self.assertRaisesRegex(ValueError, "Unavailable"):
+            run_agent(self.model, "review", self.tools)
+        with self.assertRaisesRegex(ValueError, "together"):
+            screen(self.root, self.video, self.drawn, references=self.root)
+        for i, args in enumerate(
+            [{"query": "*", "path": "elsewhere"}, {"query": {}}, {"query": "*", "offset": True}]
+        ):
+            self.respond(action="search_reference", args=args)
+            batch = self.root / str(i)
+            batch.mkdir()
+            with self.assertRaises(ValueError):
+                screen(batch, self.video, self.drawn, references=self.root, work="subject")
+            self.assertFalse((batch / "discussion").exists())
+        for _ in range(10):
+            self.respond(action="search_reference", args={"query": "*"})
+        self.respond(final="enough")
+        screen(self.root, self.video, self.drawn, references=self.root, work="subject")
+        packet = json.loads(self.server.requests[-1]["messages"][1]["content"][0]["text"])
+        self.assertEqual(packet["available_actions"], [])
+        audit(self.root / "trial", self.video, self.drawn)
 
     def test_missing_endpoint_never_falls_back(self):
         with patch.dict(os.environ, VMA_CRITIC_URL=""), patch("subprocess.Popen") as proc:

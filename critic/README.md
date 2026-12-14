@@ -8,7 +8,7 @@ VideoMakeAgent 的创作与导演继续使用现有宿主。仅在独立 Critic 
 
 首评和讨论共用[推理适配器](inference.py)。运行 005–007 或继续讨论前，必须在当前进程显式设置 `VMA_CRITIC_BACKEND`。未选择、配置错误、推理失败或审计失败都会停止，两个方向都不回退。关闭 LangSmith 跟踪，仅向获准的服务发送当前批次的图像和历史。不要提交凭据、原片或讨论记录。
 
-两个后端都只给 Harness 提交 JSON 文本。首评可返回 `final` 或 `action` 和 `args`，讨论还可返回 `question`。LangChain 仅执行本地观察工具工厂注册的函数，检查名称、参数及预算。可用工具限于 `inspect_frame`、`inspect_clip`、`find_screen_text` 的子集。文件由主持人绑定，模型无法通过工具指定路径。
+两个后端都只给 Harness 提交 JSON 文本。首评可返回 `final` 或 `action` 和 `args`。观察工具由本地工厂注册，检查名称、参数及预算。基础工具为 `inspect_frame`、`inspect_clip`、`find_screen_text` 的子集。绑定获准参考快照时另开放 `search_reference`。文件由主持人绑定，模型无法通过工具指定路径。独立首评不提供通信工具，伪造发信、反问或跳过首评的请求也会被拒绝。
 
 ### 纯 API
 
@@ -61,6 +61,11 @@ python -m experiments.critic_007.audit "$batch/trial" cut.mp4 drawn.json
 | `inspect_frame(film, second)` | 看哪一瞬间 |
 | `inspect_clip(film, start, end, pages=0)` | 看全片或某个区间。默认返回六帧，选 1 至 6 页时改为带时间的概览拼图，每页十二帧。区间不含终点 |
 | `find_screen_text(film, query)` | 按哪个关键词查画面文字及时间 |
+| `search_reference(query, offset=0)` | 仅在本轮开放参考时可用。按中文关键词查询或用 * 浏览，每页 5 项。是否检索、是否观看和是否采纳均由 Critic 决定 |
+
+**可选参考**。按[Creative Library 说明](../creative_library/README.md)准备获准的外部片段，在运行单片入口时同时添加 `--references 库目录 --work 待评作品编号`。库目录是包含 catalog.sqlite 的文件夹。使用已核对的作品编号排除其他版本。首个请求不含检索结果、目录清单、Director 的使用记录或图片。查询命中后可用返回的匿名编号调用 inspect_frame、inspect_clip。时间相对于获准片段的起点，参考片没有绘字查询权限。检索与查看各计一次，合用原有预算。
+
+启用后，参考索引哈希写入 result.json，片段哈希保存在索引内。封存、讨论及离线复核校验 `trial/references/`，不访问活动库。请保留该目录。参考批次的离线复核还会对照当前版本的完整工具定义，请使用当时的代码与依赖。隔离 Codex 的事件流会重新接受同一套检查。首评档案与讨论分开保留，禁用 Python 优化模式运行 audit。
 
 单片首评最多调用 10 次，Critic 可随时结束。一次概览请求最多抽取 72 帧，按一次调用计，未请求时不会生成概览。后续推理会重发历史附件，页数越多，图像开销越大。首评预算保存在 `trial/result.json` 的 `action_budget` 中，旧版 007 未记录此字段的档案按 5 次复核，兼容当时的预附概览。历史实验 005 和 006 保留各自的调用预算。制作侧来源查询仍可用，独立审片默认不载入它。
 
@@ -71,12 +76,23 @@ python -m experiments.critic_007.audit "$batch/trial" cut.mp4 drawn.json
 
 用[单片入口](../experiments/critic_007/run.py)完成独立评审，写完 trial 下的原始消息、动作和评语后，程序在同一批次的 discussion 目录创建 SQLite 会话，记录首评文件、原片与绘字清单的 SHA-256。Director 在宿主侧通过本地命令调用[独立进程](dialogue.py)。沿用首评时的 Python 环境和批次目录。
 
+**Director 先读首评，自主决定是否沟通。** `--review` 校验封存材料并返回原评语，`--history` 读取讨论历史。两者都不会请求推理或创建对话轮次。Director 可以到此为止。
+
 ```powershell
-python -m critic.dialogue "$batch/discussion" --say "你最想先和我讨论哪项取舍？"
+python -m critic.dialogue "$batch/discussion" --review
 python -m critic.dialogue "$batch/discussion" --history
 ```
 
-每条消息发起一轮，标准输出为 JSON。kind 为 question 时，Director 用下一次 --say 回答。reply 表示回复，也可继续追问。--history 只读双方对话，不调用模型。每轮讨论重新获得 10 次原片观察机会，调用方只发送希望 Critic 知道的文字。Director 与 Critic 之间无需常驻消息服务器。
+如需交流，Director 可以选择以下任一入口，每次调用只开一轮。
+
+| Director 在宿主中执行 | 作用 |
+|---|---|
+| `python -m critic.dialogue "$batch/discussion" --message-critic "我想听听你对这个取舍的看法。"` | 调用 `message_critic` 发送文字。已有的 `--say` 和 Python `discuss` 继续可用 |
+| `python -m critic.dialogue "$batch/discussion" --invite` | 只发出开放讨论的通知，由 Critic 自己选择话题或保持沉默 |
+
+**Critic 自主决定是否发消息。** 只有在 Director 开启的讨论轮中，适配器才向模型提供 LangChain 工具 `message_director(message)`。它只接受一条文字，接收方绑定为当前会话的 Director。Critic 可以提出新话题、反问、回应或表达异议。调用 `{"action":"message_director","args":{"message":"…"}}` 会结束本轮，完整性复核并提交成功后交给 Director。也可用 `{"pass":true}` 结束本轮，记录选择但不生成回复文字。
+
+返回 JSON 的 `kind` 为 `message` 或 `pass`，旧协议的 `question` 和 `reply` 仍可读取。每轮可自主使用与首评相同的观察工具，最多观察 10 次。发送或跳过独立于观察预算。双方都能结束交流，没有最低轮数、自动续问或自动改片。是否读完评语由 Director 判断，代码校验首评封存状态及内容完整性，不设置已读回执。
 
 每轮校验首评材料、恢复首评及讨论消息，成功后单独提交该轮。SQLite 保存材料路径、摘要和后续讨论消息，须保留原片、绘字清单及 trial 下的 messages.json、raw.md、result.json。首评与讨论的请求附件、提示和运行记录分别保存在 trial/calls 和 discussion/calls，独立于临时目录。历史与图片会重发，长会话会增加开销。当前支持跨进程逐轮续谈，不支持正在推理时插话、后台主动推送或自动跨作品学习。
 
