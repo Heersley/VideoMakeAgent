@@ -8,10 +8,10 @@ from pathlib import Path
 
 from critic.harness import ROLE
 from critic.screening import Film, media_tools
-from experiments.critic_001.prepare import sheets
+from experiments.critic_001.visual import sheets
 from tools.render_text import make_screen_lookup
 
-from .run import LIMIT, TASK
+from .run import LIMIT, TASK, opening
 
 
 def read(path):
@@ -21,19 +21,27 @@ def read(path):
 def audit(trial, video, drawn):
     film = Film(video, make_screen_lookup(drawn, video=video))
     tools = {fn.__name__: fn for fn in media_tools({"A": film})}
-    pages, seconds = sheets(video, "A", 3)
-    assert seconds == read(trial / "overview.json")
     images = []
-    for page in pages:
-        buf = io.BytesIO()
-        page.save(buf, "JPEG", quality=94, subsampling=0)
-        images.append(buf.getvalue())
+    if (trial / "overview.json").exists():
+        # Original 007 archives included three unsolicited sheets.
+        pages, seconds = sheets(video, "A", 3)
+        assert seconds == read(trial / "overview.json")
+        for page in pages:
+            buf = io.BytesIO()
+            page.save(buf, "JPEG", quality=94, subsampling=0)
+            images.append(buf.getvalue())
+        initial = [TASK, "[附图 1]", "[附图 2]", "[附图 3]"]
+    else:
+        initial = opening(video)
     result = read(trial / "result.json")
-    history = [["system", [ROLE]], ["human", [TASK, "[附图 1]", "[附图 2]", "[附图 3]"]]]
+    # Archives created before budgets were recorded used five observations.
+    limit = result.get("action_budget", 5)
+    assert type(limit) is int and limit in (5, LIMIT)
+    history = [["system", [ROLE]], ["human", initial]]
     calls = sorted(
         (trial / "calls").iterdir(), key=lambda p: read(p / "response/run.json")["started"]
     )
-    assert len(calls) == len(result["actions"]) + 1 <= LIMIT + 1
+    assert len(calls) == len(result["actions"]) + 1 <= limit + 1
     threads = set()
     direct = 0
     for i, root in enumerate(calls):
@@ -49,7 +57,7 @@ def audit(trial, video, drawn):
         prompt = (response / "prompt.txt").read_text(encoding="utf-8")
         packet = json.loads(prompt.split("\n", 1)[1])
         assert {s["name"] for s in packet["available_actions"]} == (
-            set() if (direct or info.get("transport") == "codex_isolated") and i == LIMIT else set(tools)
+            set() if (direct or info.get("transport") == "codex_isolated") and i == limit else set(tools)
         )
         assert [[h["role"], h["content"]] for h in packet["history"]] == history
         assert [c for h in packet["history"] for c in h["calls"]] == result["actions"][:i]

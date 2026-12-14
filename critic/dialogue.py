@@ -13,7 +13,7 @@ from langchain_core.messages import (
     messages_to_dict,
 )
 
-from critic.harness import ROLE, run_turn
+from critic.harness import DEFAULT_ACTION_BUDGET, ROLE, run_turn
 from critic.inference import InferenceModel
 from critic.screening import Film, media_tools
 from tools.render_text import make_screen_lookup
@@ -104,7 +104,7 @@ def history(folder):
         ]
 
 
-def discuss(folder, message, *, model=None, limit=5):
+def discuss(folder, message, *, model=None, limit=DEFAULT_ACTION_BUDGET):
     """One Director turn, ending with a Critic reply or a question for the next turn."""
     if not message.strip():
         raise ValueError("Empty Director message")

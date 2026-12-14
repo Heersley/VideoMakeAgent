@@ -17,7 +17,7 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
 from critic import codex_isolated
-from critic.harness import MEDIA_NAMES
+from critic.harness import DEFAULT_ACTION_BUDGET, MEDIA_NAMES
 
 
 def settings():
@@ -101,7 +101,7 @@ def infer(role, prompt, images, result):
 
 class InferenceModel(BaseChatModel):
     work: Path
-    action_budget: int = 5
+    action_budget: int = DEFAULT_ACTION_BUDGET
 
     @property
     def _llm_type(self):
@@ -178,12 +178,16 @@ class InferenceModel(BaseChatModel):
         if not isinstance(name, str) or name not in allowed:
             raise ValueError("Unavailable action")
         props = allowed[name]["properties"]
-        if set(props) != set(args):
+        required = set(allowed[name].get("required", props))
+        if not required <= set(args) <= set(props):
             raise ValueError("Unexpected tool arguments")
         for key, value in args.items():
             if props[key]["type"] == "string":
                 if not isinstance(value, str):
                     raise ValueError("Expected text")
+            elif props[key]["type"] == "integer":
+                if type(value) is not int:
+                    raise ValueError("Expected integer")
             elif type(value) not in (int, float) or not math.isfinite(value):
                 raise ValueError("Expected finite number")
         return AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": uuid4().hex}])

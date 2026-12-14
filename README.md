@@ -2,62 +2,41 @@
 
 > 给它一个想法，让它自主完成导演、设计、编程、渲染、审视与重新创作。
 
-VideoMakeAgent 是一个正在开发的视频创作 Agent 项目。我们希望创作者可以从一句话开始，和 AI 一起把想法拍成一部值得观众看完、记住的作品。创作者可以参与每一次取舍，也可以把整个创作任务交给 Agent。
+我们希望创作者可以从一句话开始，和 AI 一起把想法拍成一部值得观众看完、记住的作品。创作者可以参与每一次取舍，也可以把整个创作任务交给 Agent。
 
-**当前处于 Phase 0。** 我们从独立审片开始，研究 Agent 能看懂哪些设计、会漏掉什么，以及它的建议是否值得导演采纳。仓库目前提供实验代码和研究记录，完整的自动创作流程与可安装应用仍在开发计划中。
+## FreeYourAgent
 
-## 从一句话到一个镜头
+**工程负责守住边界，Agent 负责在边界内发挥智慧。**
 
-假如选题是“自然对数的底数 e 为什么特殊？”
+给 Agent 清晰的目标、必要的工具和足够的选择空间。Let Agent do it.
 
-导演可以让观众先看一棵树长出新枝，新枝又参与下一刻的生长。到了解释底数时，让两根指针分别指向目标斜率和当前斜率。观众看着指针逐渐靠近，在公式揭晓前就能猜出答案。
+## 当前可用的能力
 
-审片时，Critic 也许会发现，最后两次调整的差别小到看不清。Director 可以放大指针间的距离，延长最后一次停顿，或者保留原有的节奏。每种选择都要回到画面里，看看观众会得到什么，又会失去什么。
+项目处于独立审片阶段。Director 在创作宿主中工作。渲染时可[记录实际绘制的文字](docs/TEXT_REVIEW.md)，供独立 Critic 查询。Critic 自主决定看哪些画面、查哪些文字、何时提交评语。首评封存后，Director 可以与 Critic 逐轮讨论。完整的自动创作流程仍在开发中。
 
-我们想让 Agent 学会做这样的决定。树、指针和数学动画只是一个例子。下一个题材可以有完全不同的讲法。
+## 从本地测试开始
 
-## 谁决定怎样创作
+以下示例在仓库根目录用 Python 3.12 和 PowerShell 运行。测试自行生成合成样片，使用模拟模型，无需提供作品或模型密钥。
 
-**作品最终面向观众。** 我们优先考虑作品的整体质量、艺术表现与创意，再优化阅读体验。发布平台提供观看场景，题材和创作意图决定画幅、节奏、视觉语言与技术路线。
-
-```mermaid
-flowchart LR
-    idea[创作者的想法与目标观众] --> director[Director · 导演]
-    director --> work[构思、设计、编程与渲染]
-    work --> cut[作品版本]
-    cut --> critic[Critic · 独立审片]
-    refs[真实参考作品] --> critic
-    critic -->|镜头证据、建议与代价| director
-    director -->|决定呈现| audience[观众]
+```powershell
+python -m venv .local/critic-env
+$py = '.local/critic-env/Scripts/python.exe'
+& $py -m pip install -r critic/requirements.txt
+& $py -m unittest discover -s tests
 ```
 
-- **Director** 负责创作与最终决策。它可以保留一个镜头，修改其中的细节，也可以推翻整套构思。
-- **Critic** 独立观察、质疑和诊断。它可以申请复看某个片段，指出问题和修改代价。导演会对照当前版本核实建议。
-- **参考作品与偏好记忆** 帮助理解创作意图。真实作品、明确偏好和一次评审的推断分别保存，为新题材留出探索空间。
+## 评审自己的第一部作品
 
-## 目前验证到了哪里
+1. 准备恒定帧率视频和渲染时生成的 `drawn.json`，两者必须来自同一版本。建议把作品和运行记录保存在 `.local/` 下。
+2. 按[运行说明](critic/README.md)选择视觉 API 或隔离的 Codex CLI。真实推理会向所选服务发送图像与消息，请先确认材料可用范围。
+3. 在同一个终端中运行以下命令。首评从零张图片开始，使用只读工具获取证据。离线复核不再调用模型。
 
-我们用两部同题动画和五部参考作品做了独立抽帧评审。改变评审问题时，模型会在艺术表现和手机阅读之间作出不同选择。只删除需求中的“抖音”两个字，也观察到了交付倾向变化。早期实验还允许 Critic 自主申请一次局部复看。
+```powershell
+$batch = '.local/' + [guid]::NewGuid().ToString('N')
+New-Item -ItemType Directory -Path $batch
+& $py -m experiments.critic_007.run $batch .local/cut.mp4 .local/drawn.json
+& $py -m experiments.critic_007.audit "$batch/trial" .local/cut.mp4 .local/drawn.json
+Get-Content "$batch/trial/raw.md" -Encoding utf8
+```
 
-这些结果来自同一对作品。连续运动、真实声音、改片效果和观众反应都还有待检验。
-
-独立 Critic 使用专用 LangChain Harness。开放审片只用用户偏好引导判断，由 Critic 自己决定是否查[画面文字](docs/TEXT_REVIEW.md)、复看单帧或查看一段画面。在[两部真实动画的对照](experiments/critic_006/REPORT.md)中，它自行查到概览遗漏的字幕。两组推荐相同，专用工具能否改善整体审美判断仍待验证。
-
-创作和导演继续使用现有宿主，保留剧本、旁白稿等来源查询。单片首评封存后，Director 可在[独立 Critic 会话](critic/README.md#discussion)中追问或回应反问。
-
-[首轮盲评](experiments/critic_001/REPORT.md) · [评价目标与主动观察](experiments/critic_002_004/REPORT.md) · [画面文字漏看与遮挡](experiments/critic_005/REPORT.md) · [运行 Critic](critic/README.md) · [复现实验](docs/EXPERIMENTS.md)
-
-## 未来展望
-
-| 阶段 | 想实现的体验 |
-|---|---|
-| 0 · 独立审片 | 让 Critic 主动寻找证据，知道何时还需要再看一遍。 |
-| 1 · 原生创作 | 先在 Codex 中完成从初稿到返工的循环，保留每一版，比较独立审片带来的实际变化。 |
-| 2 · 参考与记忆 | 根据新选题找到相关作品和具体镜头，逐步理解创作者的偏好。 |
-| 3 · 跨宿主扩展 | 把角色、工具和项目资料打包，让创作者能换用其他编程 Agent 继续同一部作品。 |
-| 4 · 整项委托 | 让其他 Agent 或应用通过 API、MCP 等接口发起任务、查看样片、提交反馈和取回作品。 |
-| 5 · 独立工作台 | 在浏览器里发起创作、对照版本、审片与修改，让没有编程经验的人也能使用。 |
-
-我们会复用成熟的 Agent 运行环境，把开发精力放在创作判断、媒体理解和改片质量上。原生扩展与独立应用将共用作品、工具和评审记录。
-
-[创作与审片原则](docs/CREATIVE_DIRECTION.md) · [项目计划](PROJECT_PLAN.md) · [更新日志](CHANGELOG.md)
+首评完成后可选用[独立讨论会话](critic/README.md#discussion)。只读历史可使用 `--history`。请在本地保留原片、绘字记录及批次目录，不要提交凭据、私人作品或会话。

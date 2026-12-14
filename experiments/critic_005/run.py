@@ -65,8 +65,10 @@ def render(root, cover, font):
 
 
 def run(root):
-    messages = review(PilotModel(work=root / "calls"), root / "clip.mp4", root / "drawn.json",
-                      TASK, [0.1, 2.9], role=ROLE_005)
+    limit = 5  # Preserve the original pilot protocol.
+    messages = review(PilotModel(work=root / "calls", action_budget=limit),
+                      root / "clip.mp4", root / "drawn.json",
+                      TASK, [0.1, 2.9], limit=limit, role=ROLE_005)
     actions = [dict(name=c["name"], args=c["args"]) for msg in messages
                for c in getattr(msg, "tool_calls", [])]
     (root / "result.json").write_text(json.dumps({"actions": actions, "final": messages[-1].content},

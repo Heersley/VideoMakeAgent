@@ -14,7 +14,7 @@ if HAS_CHAIN:
     from critic.harness import ROLE, frame_blocks, review, run_agent
     from critic.screening import Film, legacy_film, media_tools
     from experiments.critic_005.run import render
-    from experiments.critic_006.run import TASK, overview
+    from experiments.critic_006.overview import TASK, overview
     from tools.render_text import make_screen_lookup
 
     class RecordedModel(FakeMessagesListChatModel):

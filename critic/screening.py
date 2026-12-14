@@ -1,13 +1,16 @@
 """Media tools for an open review. File paths and indexes stay on the host."""
+import base64
+import io
 import json
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
 
 import cv2
 
 from critic.harness import _register_media, frame_blocks
+from experiments.critic_001.visual import samples, sheets
 from tools.text_review import sha256
 
 
@@ -15,6 +18,39 @@ from tools.text_review import sha256
 class Film:
     video: Path
     lookup: Callable[[str], dict]
+
+
+def _timing(video):
+    cap = cv2.VideoCapture(str(video))
+    try:
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        if not math.isfinite(fps) or fps <= 0 or count <= 0:
+            raise ValueError("Video timing unavailable")
+        return count, fps
+    finally:
+        cap.release()
+
+
+def duration(video):
+    count, fps = _timing(video)
+    return count / fps
+
+
+def _overview(video, film, start, end, pages, count, fps):
+    first = math.ceil(start * fps)
+    stop = min(count, math.ceil(end * fps))
+    if stop <= first:
+        raise ValueError("Empty interval")
+    indices = [first + index for index in samples(stop - first, pages)]
+    images, _ = sheets(video, film, indices=indices)
+    blocks = []
+    for image in images:
+        buf = io.BytesIO()
+        image.save(buf, "JPEG", quality=94, subsampling=0)
+        url = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+        blocks.append({"type": "image_url", "image_url": {"url": url}})
+    return blocks
 
 
 def legacy_film(video, index):
@@ -41,25 +77,24 @@ def media_tools(films: dict[str, Film]):
         except (ValueError, KeyError):
             return [{"type": "text", "text": "作品编号或秒数不可用。"}]
 
-    def inspect_clip(film: str, start: float, end: float) -> list:
-        """按作品编号和起止秒数查看区间内均匀抽取的六帧，包含起点，不含终点。"""
+    def inspect_clip(film: str, start: float, end: float, pages: int = 0) -> list:
+        """按编号和起止秒数查看区间，不含终点。默认均匀抽六帧。pages 设为 1 至 6 可改看带时间的概览拼图，每页抽十二帧。"""
+        if type(pages) is not int or not 0 <= pages <= 6:
+            return [{"type": "text", "text": "pages 可用 0（六帧）或 1 至 6（概览页数）。"}]
         if film not in films or not (math.isfinite(end) and 0 <= start < end):
             return [{"type": "text", "text": "作品编号或区间不可用。"}]
         video = films[film].video
-        # The six samples exclude the endpoint, so check it separately.
-        cap = cv2.VideoCapture(str(video))
-        try:
-            fps = cap.get(cv2.CAP_PROP_FPS)
-            if not (fps > 0 and end <= int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) / fps):
-                return [{"type": "text", "text": "无法读取该区间。"}]
-        finally:
-            cap.release()
         blocks = []
         try:
+            count, fps = _timing(video)
+            if end > count / fps:
+                return [{"type": "text", "text": "无法读取该区间。"}]
+            if pages:
+                return _overview(video, film, start, end, pages, count, fps)
             for i in range(6):
                 second = start + (end-start) * i / 6
                 blocks.extend(frame_blocks(video, second, max_edge=768))
-        except ValueError:
+        except (ValueError, cv2.error):
             return [{"type": "text", "text": "无法读取该区间。"}]
         return blocks
 

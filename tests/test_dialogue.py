@@ -54,7 +54,15 @@ class DialogueTest(unittest.TestCase):
             screen(self.batch, self.video, self.drawn)
         self.assertEqual([m.type for m in model.seen[0]], ["system", "human"])
         self.assertEqual(model.seen[0][0].content, ROLE)
-        self.assertEqual(model.seen[0][1].content[0]["text"], TASK)
+        self.assertEqual(
+            model.seen[0][1].content,
+            [
+                {"type": "text", "text": TASK},
+                {"type": "text", "text": "作品编号 A，时长 3.0 秒。"},
+            ],
+        )
+        self.assertEqual(len(model.seen), 1)
+        self.assertFalse((self.trial / "overview.json").exists())
         self.assertEqual(history(self.session), [])
 
     def test_gate_and_tamper(self):

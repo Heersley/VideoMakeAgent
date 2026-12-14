@@ -1,6 +1,6 @@
 # 独立 Critic 的运行方式
 
-[LangChain 入口](harness.py) · [多作品工具](screening.py) · [开放评审调用](../experiments/critic_006/run.py) · [离线测试](../tests/test_critic_harness.py)
+[LangChain 入口](harness.py) · [多作品工具](screening.py) · [开放评审调用](../experiments/critic_007/run.py) · [离线测试](../tests/test_critic_harness.py)
 
 VideoMakeAgent 的创作与导演继续使用现有宿主。仅在独立 Critic 中使用 [LangChain](https://docs.langchain.com/oss/python/langchain/overview) 驱动模型与[工具](https://docs.langchain.com/oss/python/langchain/tools)循环。每次评审独立运行，不保存 [LangGraph](https://docs.langchain.com/oss/python/langgraph/overview) 检查点，不支持断线续跑。单轮预算用尽时，适配器清空可选动作并拒绝继续调用。
 
@@ -43,38 +43,40 @@ codex exec --sandbox read-only --json --skip-git-repo-check --ephemeral --ignore
 
 **安全边界**。空目录和路径检查减少材料泄漏，只读策略仍可能允许读取其他文件。事件审计只能发现 CLI 已报告的行为，无法撤销已经发生的副作用。零原生工具事件不能证明宿主没有其他能力。仍需信任本地程序、CLI、机器级策略及推理服务。严格盲评可再用容器或独立虚拟机隔开仓库、用户文件及凭据，限制服务出口，未经核验的结果标为非盲。历史 001–004 的 CLI 复现实验独立于本适配器。
 
-### 共用调用方式
+### 单片首评 · FreeYourAgent
 
-```python
-from pathlib import Path
-from critic.inference import InferenceModel
-from critic.harness import review
+选择任一后端后，在仓库根目录运行。原片须为恒定帧率，并提供匹配该版本的[绘字记录](../docs/TEXT_REVIEW.md)。
 
-model = InferenceModel(work=Path(".local/calls"))
-
-messages = review(
-    model, "cut.mp4", "drawn.json",
-    "请独立评审这部作品。用户偏好是作品面向观众，优先整体质量、艺术表现与创意，阅读体验其次。",
-    overview=[0.1, 2.9],
-)
-print(messages[-1].content)
+```powershell
+$batch = '.local/' + [guid]::NewGuid().ToString('N').Substring(0,12)
+New-Item -ItemType Directory -Path $batch
+python -m experiments.critic_007.run $batch cut.mp4 drawn.json
+python -m experiments.critic_007.audit "$batch/trial" cut.mp4 drawn.json
 ```
 
-指定恒定帧率视频、匹配该视频的[文字记录](../docs/TEXT_REVIEW.md)和概览秒数。两个可用动作分别为按关键词查画面文字的 `find_screen_text(query)`，以及按秒看一帧的 `inspect_frame(second)`。模型不能通过这两个接口指定文件路径。原有制作侧来源查询仍可用，独立审片默认不载入它。
+首个请求只包含独立评审任务、用户明确偏好、匿名编号 A 和视频时长，以及角色、动作协议、可用工具与剩余预算。图片和文字记录按需获取。Critic 自选首个观察动作、顺序和结束时机，可以直接作答。主持人可从 `trial/result.json` 和 `trial/calls` 核实结论依据。
 
-多片评审使用 `run_agent(model, content, media_tools(films))`。每部作品绑定匿名编号、视频和查询函数。新片可用 `Film(video, make_screen_lookup(drawn, video=video))`，旧片可用 `legacy_film(video, index)`。可用动作包括复看单帧、均匀抽取区间六帧和查询文字。模型可直接作答。
+| 工具 | Critic 可以决定什么 |
+|---|---|
+| `inspect_frame(film, second)` | 看哪一瞬间 |
+| `inspect_clip(film, start, end, pages=0)` | 看全片或某个区间。默认返回六帧，选 1 至 6 页时改为带时间的概览拼图，每页十二帧。区间不含终点 |
+| `find_screen_text(film, query)` | 按哪个关键词查画面文字及时间 |
+
+单片首评最多调用 10 次，Critic 可随时结束。一次概览请求最多抽取 72 帧，按一次调用计，未请求时不会生成概览。后续推理会重发历史附件，页数越多，图像开销越大。首评预算保存在 `trial/result.json` 的 `action_budget` 中，旧版 007 未记录此字段的档案按 5 次复核，兼容当时的预附概览。历史实验 005 和 006 保留各自的调用预算。制作侧来源查询仍可用，独立审片默认不载入它。
+
+多片评审使用 `run_agent(model, content, media_tools(films))`。每部作品绑定匿名编号、视频和查询函数。新片可用 `Film(video, make_screen_lookup(drawn, video=video))`，旧片可用 `legacy_film(video, index)`。
 
 <a id="discussion"></a>
 ## 首评后的双向通信
 
-用[单片入口](../experiments/critic_007/run.py)完成独立评审，写完 trial 下的原始消息、动作和评语后，程序在同一批次的 discussion 目录创建 SQLite 会话。首次任务和观察工具保持不变。Director 在宿主侧通过本地命令调用[独立进程](dialogue.py)。沿用首评时的 Python 环境和批次目录。
+用[单片入口](../experiments/critic_007/run.py)完成独立评审，写完 trial 下的原始消息、动作和评语后，程序在同一批次的 discussion 目录创建 SQLite 会话，记录首评文件、原片与绘字清单的 SHA-256。Director 在宿主侧通过本地命令调用[独立进程](dialogue.py)。沿用首评时的 Python 环境和批次目录。
 
 ```powershell
 python -m critic.dialogue "$batch/discussion" --say "你最想先和我讨论哪项取舍？"
 python -m critic.dialogue "$batch/discussion" --history
 ```
 
-每条消息发起一轮，标准输出为 JSON。kind 为 question 时，Director 用下一次 --say 回答。reply 表示回复，也可继续追问。--history 只读双方对话，不调用模型。每轮可重新使用五次原片观察工具，调用方只发送希望 Critic 知道的文字。Director 与 Critic 之间无需常驻消息服务器。
+每条消息发起一轮，标准输出为 JSON。kind 为 question 时，Director 用下一次 --say 回答。reply 表示回复，也可继续追问。--history 只读双方对话，不调用模型。每轮讨论重新获得 10 次原片观察机会，调用方只发送希望 Critic 知道的文字。Director 与 Critic 之间无需常驻消息服务器。
 
 每轮校验首评材料、恢复首评及讨论消息，成功后单独提交该轮。SQLite 保存材料路径、摘要和后续讨论消息，须保留原片、绘字清单及 trial 下的 messages.json、raw.md、result.json。首评与讨论的请求附件、提示和运行记录分别保存在 trial/calls 和 discussion/calls，独立于临时目录。历史与图片会重发，长会话会增加开销。当前支持跨进程逐轮续谈，不支持正在推理时插话、后台主动推送或自动跨作品学习。
 
@@ -94,7 +96,7 @@ $py = '.local/critic-env/Scripts/python.exe'
 & $py -m unittest discover -s tests -v
 ```
 
-[实验 005](../experiments/critic_005/REPORT.md) 的技术样片可用于双后端联调。先按上文选择并配置一个后端。默认字体为 Windows 微软雅黑，可用 `--font` 指定其他字体。
+[实验 005](../experiments/critic_005/run.py) 的技术样片可用于双后端联调。先按上文选择并配置一个后端。默认字体为 Windows 微软雅黑，可用 `--font` 指定其他字体。
 
 ```powershell
 $env:LANGSMITH_TRACING = 'false'
@@ -104,4 +106,4 @@ New-Item -ItemType Directory -Path $batch
 & $py -m experiments.critic_005.run $batch
 ```
 
-`trials/<id>/result.json` 保存每轮动作与结论，`calls/` 保存每次请求的附件、提示和运行记录。主持人可用批次根目录的 `mapping.json` 回查哪个样片添加了遮挡。页面上的历史样例链接仅在原实验机器可用。
+`trials/<id>/result.json` 保存每轮动作与结论，`calls/` 保存每次请求的附件、提示和运行记录。主持人可用批次根目录的 `mapping.json` 回查哪个样片添加了遮挡。

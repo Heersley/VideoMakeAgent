@@ -96,6 +96,9 @@ class InferenceTest(unittest.TestCase):
             self.assertEqual(len(history(folder)), 2)
             audit(self.root / "trial", self.video, self.drawn)
         self.assertEqual(len(self.server.requests), 6)
+        self.assertEqual(
+            [len(b["messages"][1]["content"]) - 1 for b in self.server.requests], [0, 1, 7, 7, 7, 7]
+        )
         for body in self.server.requests:
             self.assertEqual(set(body), {"messages", "model", "stream"})
             self.assertEqual([m["role"] for m in body["messages"]], ["system", "user"])
@@ -113,12 +116,64 @@ class InferenceTest(unittest.TestCase):
         self.assertIn("director answer", json.dumps(self.server.requests[-1]))
         self.assertNotIn("director answer", json.dumps(self.server.requests[0]))
 
+    def test_critic_can_start_with_text_then_request_overview(self):
+        self.respond(action="find_screen_text", args={"film": "A", "query": "%"})
+        self.respond(action="inspect_clip", args={"film": "A", "start": 0, "end": 3, "pages": 6})
+        self.respond(final="done")
+        screen(self.root, self.video, self.drawn)
+        inputs = [b["messages"][1]["content"] for b in self.server.requests]
+        self.assertEqual([len(items) - 1 for items in inputs], [0, 0, 6])
+        self.assertNotIn("100%", inputs[0][0]["text"])
+        self.assertIn("100%", inputs[1][0]["text"])
+        audit(self.root / "trial", self.video, self.drawn)
+
+    def test_clip_overview_is_bounded_and_uses_requested_interval(self):
+        clip = self.tools[1]
+        with patch("critic.screening.sheets", return_value=([], [])) as sheets:
+            for pages in (-1, 7, True, 1.5):
+                self.assertEqual(clip("A", 0, 3, pages)[0]["type"], "text")
+            self.assertEqual(clip("B", 0, 3, 1)[0]["type"], "text")
+            self.assertEqual(clip("A", 0, 4, 1)[0]["type"], "text")
+            sheets.assert_not_called()
+            clip("A", 1, 2, 1)
+            indices = sheets.call_args.kwargs["indices"]
+            self.assertEqual(len(indices), 12)
+            self.assertTrue(all(30 <= n < 60 for n in indices))
+            clip("A", 0, 3, 6)
+            self.assertEqual(len(sheets.call_args.kwargs["indices"]), 72)
+
+    def test_ten_observations_then_fresh_discussion_budget(self):
+        for final in ("independent", "discussion"):
+            for _ in range(10):
+                self.respond(action="find_screen_text", args={"film": "A", "query": "%"})
+            self.respond(final=final)
+        screen(self.root, self.video, self.drawn)
+        trial = self.root / "trial"
+        result = json.loads((trial / "result.json").read_bytes())
+        self.assertEqual(result["action_budget"], 10)
+        self.assertEqual(len(result["actions"]), 10)
+        audit(trial, self.video, self.drawn)
+        self.assertEqual(discuss(self.root / "discussion", "explain")["critic"], "discussion")
+        for offset in (0, 11):
+            for i in range(11):
+                messages = self.server.requests[offset + i]["messages"]
+                self.assertIn(f"动作上限 {10 - i}。", messages[0]["content"])
+                packet = json.loads(messages[1]["content"][0]["text"])
+                self.assertEqual(bool(packet["available_actions"]), i < 10)
+                if offset == 0:
+                    self.assertNotIn("explain", str(packet))
+
     def test_deny_tools_and_extra_arguments(self):
         for name in ["apply_patch", "shell", "spawn_agent", "functions.exec", "read_file"]:
             self.respond(action=name, args={})
         self.respond(action="inspect_frame", args={"film": "A", "second": 1, "path": "other"})
         self.respond(action="find_screen_text", args={"film": "A", "query": {"file": "other"}})
         self.respond(action="inspect_frame", args={"film": "A", "second": float("nan")})
+        self.respond(action="inspect_clip", args={"film": "A", "start": 0, "end": 2, "pages": True})
+        self.respond(action="inspect_clip", args={"film": "A", "start": 0, "pages": 2})
+        self.respond(
+            action="inspect_clip", args={"film": "A", "start": 0, "end": 2, "path": "other"}
+        )
         self.server.answers.append({"content": '{"final":"ok"}', "tool_calls": [{"name": "shell"}]})
         with patch("critic.screening.frame_blocks", side_effect=AssertionError("unexpected read")):
             for _ in range(len(self.server.answers)):
