@@ -30,7 +30,7 @@ $py = '.local/critic-env/Scripts/python.exe'
 ## 评审自己的第一部作品
 
 1. 准备恒定帧率视频和渲染时生成的 `drawn.json`，两者必须来自同一版本。建议把作品和运行记录保存在 `.local/` 下。
-2. 按[运行说明](critic/README.md)选择视觉 API 或隔离的 Codex CLI。真实推理会向所选服务发送图像与消息，请先确认材料可用范围。
+2. 按[运行说明](critic/README.md)选择视觉 API、其他 LangChain 模型或隔离的 Codex App Server。真实推理会向所选服务发送图像与消息，请先确认材料可用范围。
 3. 在同一个终端中运行以下命令。首评从零张图片开始，使用只读工具获取证据。离线复核不再调用模型。
 
 ```powershell

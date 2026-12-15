@@ -1,4 +1,4 @@
-"""One disposable Codex CLI process per inference, with fail-closed JSONL auditing."""
+"""Shared Codex isolation and strict verification of legacy exec archives."""
 
 import base64
 import json
@@ -48,7 +48,7 @@ code_mode_host = false
 goals = false
 """
 
-# CLI 0.177.4 emits this configuration notice before turn.started.
+# CLI 0.177.4 and 0.178.0-alpha.5 differ by exactly one severity field.
 CODE_MODE_DISABLED = {
     "type": "item.completed",
     "item": {
@@ -58,6 +58,11 @@ CODE_MODE_DISABLED = {
         "Code mode will fail closed; enable `features.code_mode_host` "
         "and install `codex-code-mode-host`.",
     },
+}
+
+CODE_MODE_WARNING = {
+    **CODE_MODE_DISABLED,
+    "item": {**CODE_MODE_DISABLED["item"], "severity": "warning"},
 }
 
 
@@ -170,7 +175,7 @@ def _audit(stream, log):
         if not isinstance(event, dict):
             raise IsolationViolation("Invalid Codex event")
         kind = event.get("type")
-        if count == 1 and not notice_seen and event == CODE_MODE_DISABLED:
+        if count == 1 and not notice_seen and event in (CODE_MODE_DISABLED, CODE_MODE_WARNING):
             log.write(line)
             notice_seen = True
             continue

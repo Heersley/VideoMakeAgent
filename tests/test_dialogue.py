@@ -5,7 +5,6 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 HAS_CHAIN = importlib.util.find_spec("langchain") is not None
 if HAS_CHAIN:
@@ -18,7 +17,6 @@ if HAS_CHAIN:
 
     from critic.dialogue import (
         DIALOGUE,
-        DialogueModel,
         discuss,
         history,
         read_review,
@@ -56,18 +54,12 @@ class DialogueTest(unittest.TestCase):
         render(self.video.parent, False, ImageFont.load_default(size=32))
 
     def first_review(self):
-        model = Observer(responses=[AIMessage(content="independent finding")])
-        with patch("experiments.critic_007.run.InferenceModel", return_value=model):
-            screen(self.batch, self.video, self.drawn)
+        model = Observer(responses=[AIMessage(content='{"final":"independent finding"}')])
+        screen(self.batch, self.video, self.drawn, model=model)
         self.assertEqual([m.type for m in model.seen[0]], ["system", "human"])
-        self.assertEqual(model.seen[0][0].content, ROLE)
-        self.assertEqual(
-            model.seen[0][1].content,
-            [
-                {"type": "text", "text": TASK},
-                {"type": "text", "text": "作品编号 A，时长 3.0 秒。"},
-            ],
-        )
+        self.assertTrue(model.seen[0][0].content.startswith(ROLE))
+        packet = json.loads(model.seen[0][1].content[0]["text"])
+        self.assertEqual(packet["history"][-1]["content"], [TASK, "作品编号 A，时长 3.0 秒。"])
         self.assertEqual(len(model.seen), 1)
         self.assertFalse((self.trial / "overview.json").exists())
         self.assertEqual(history(self.session), [])
@@ -99,43 +91,34 @@ class DialogueTest(unittest.TestCase):
 
     def test_question_answer_and_new_budget(self):
         self.first_review()
-        before = {p: sha256(p) for p in self.trial.iterdir()}
-        bridge = DialogueModel(work=self.session)
-        question = bridge.parse_answer({"question": "which audience?"}, [])
+        before = {p: sha256(p) for p in self.trial.rglob("*") if p.is_file()}
         model = Observer(
             responses=[
-                AIMessage(
-                    content="",
-                    tool_calls=[
-                        {"name": "inspect_frame", "args": {"film": "A", "second": 1}, "id": "a"}
-                    ],
-                ),
-                question,
+                AIMessage(content='{"action":"inspect_frame","args":{"film":"A","second":1}}'),
+                AIMessage(content='{"question":"which audience?"}'),
             ]
         )
         result = discuss(self.session, "explain", model=model, limit=1)
         self.assertEqual(result["kind"], "question")
-        self.assertEqual(model.seen[0][0].content, DIALOGUE)
-        self.assertEqual(model.seen[0][-2].content, "independent finding")
+        self.assertTrue(model.seen[0][0].content.startswith(DIALOGUE))
+        messages = json.loads(model.seen[0][-1].content[0]["text"])["history"]
+        self.assertEqual(messages[-2]["content"], ["independent finding"])
         other = Observer(
             responses=[
-                AIMessage(
-                    content="",
-                    tool_calls=[
-                        {"name": "find_screen_text", "args": {"film": "A", "query": "%"}, "id": "b"}
-                    ],
-                ),
-                AIMessage(content="answer"),
+                AIMessage(content='{"action":"find_screen_text","args":{"film":"A","query":"%"}}'),
+                AIMessage(content='{"final":"answer"}'),
             ]
         )
         result = discuss(self.session, "beginners", model=other, limit=1)
         self.assertEqual(result, {"id": 2, "kind": "reply", "critic": "answer"})
-        self.assertEqual(other.seen[0][-3].content[-1]["type"], "image_url")
-        self.assertEqual(other.seen[0][-2].content, "which audience?")
-        self.assertEqual(other.seen[0][-1].content, "beginners")
-        self.assertEqual(json.loads(other.seen[-1][-1].content)["total"], 1)
+        self.assertEqual(other.seen[0][-1].content[-1]["type"], "image_url")
+        request = json.loads(other.seen[0][-1].content[0]["text"])
+        self.assertEqual(request["history"][-2]["content"], ["which audience?"])
+        self.assertEqual(request["history"][-1]["content"], ["beginners"])
+        output = json.loads(other.seen[-1][-1].content[0]["text"])["history"][-1]
+        self.assertEqual(json.loads(output["content"][0])["total"], 1)
         self.assertEqual([m["director"] for m in history(self.session)], ["explain", "beginners"])
-        self.assertEqual(before, {p: sha256(p) for p in self.trial.iterdir()})
+        self.assertEqual(before, {p: sha256(p) for p in self.trial.rglob("*") if p.is_file()})
 
     def test_failed_turn_rolls_back(self):
         self.first_review()
@@ -144,9 +127,9 @@ class DialogueTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             discuss(self.session, "failed", model=Observer(responses=[AIMessage(content="")]))
         self.assertEqual(history(self.session), [])
-        model = Observer(responses=[AIMessage(content="ok")])
+        model = Observer(responses=[AIMessage(content='{"final":"ok"}')])
         self.assertEqual(discuss(self.session, "retry", model=model)["id"], 1)
-        self.assertNotIn("failed", [m.content for m in model.seen[0]])
+        self.assertNotIn("failed", str(model.seen[0]))
 
     def test_reject_inconsistent_verdict(self):
         self.first_review()

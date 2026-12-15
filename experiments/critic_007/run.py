@@ -1,4 +1,5 @@
 """Open single-film screening. No authoring inputs or previous review state."""
+
 import argparse
 from pathlib import Path
 
@@ -22,7 +23,7 @@ def opening(video):
     return [TASK, f"作品编号 A，时长 {duration(video)} 秒。"]
 
 
-def screen(batch, video, drawn, *, references=None, work=None):
+def screen(batch, video, drawn, *, references=None, work=None, model=None):
     if (references is None) != (work is None):
         raise ValueError("Use --references and --work together")
     source = sha256(video), sha256(drawn)
@@ -32,7 +33,7 @@ def screen(batch, video, drawn, *, references=None, work=None):
     trial.mkdir()
     snapshot = freeze(references, trial, work, source[0]) if references is not None else None
     tools = screening_tools(film, trial, source[0], snapshot)
-    model = InferenceModel(work=trial / "calls", action_budget=LIMIT)
+    model = InferenceModel(work=trial / "calls", action_budget=LIMIT, provider=model)
     messages = run_agent(model, content, tools, limit=LIMIT)
     save(trial / "messages.json", messages_to_dict(messages))
     actions = [call for m in messages for call in getattr(m, "tool_calls", [])]

@@ -28,7 +28,7 @@ if HAS_CHAIN:
         read_review,
     )
     from critic.harness import run_agent
-    from critic.inference import InferenceModel, infer
+    from critic.inference import InferenceModel, settings
     from critic.references import screening_tools
     from critic.screening import Film, media_tools
     from experiments.critic_005.run import render
@@ -231,7 +231,7 @@ class InferenceTest(unittest.TestCase):
         for offset in (0, 11):
             for i in range(11):
                 messages = self.server.requests[offset + i]["messages"]
-                self.assertIn(f"动作上限 {10 - i}。", messages[0]["content"])
+                self.assertIn(f"动作上限 {10 - i}。", messages[1]["content"][0]["text"])
                 packet = json.loads(messages[1]["content"][0]["text"])
                 names = {item["name"] for item in packet["available_actions"]}
                 self.assertEqual("message_director" in names, offset > 0)
@@ -345,9 +345,9 @@ class InferenceTest(unittest.TestCase):
         folder = self.root / "discussion"
         with (
             patch(
-                "critic.inference.infer",
+                "critic.providers.ChatAPI.complete",
                 side_effect=[
-                    {"action": "search_reference", "args": {"query": "几何"}},
+                    '{"action": "search_reference", "args": {"query": "几何"}}',
                     RuntimeError("Codex inference failed"),
                 ],
             ),
@@ -543,7 +543,9 @@ class IsolatedInferenceTest(unittest.TestCase):
     def call(self):
         result = self.root / f"result-{len(self.roots)}"
         try:
-            return infer("role", self.prompt, self.images, result)
+            backend, config = settings()
+            self.assertEqual(backend, "codex_isolated")
+            return cli.infer(*config, self.prompt, self.images, result)
         finally:
             self.assertTrue(all(not r.exists() for r in self.roots))
 
@@ -599,7 +601,10 @@ class IsolatedInferenceTest(unittest.TestCase):
         notice = cli.CODE_MODE_DISABLED
         self.events = [good[0], notice, *good[1:]]
         self.assertEqual(self.call(), {"final": "测试"})
+        self.events = [good[0], cli.CODE_MODE_WARNING, *good[1:]]
+        self.assertEqual(self.call(), {"final": "测试"})
         for self.events in (
+            [good[0], dict(notice, item=dict(notice["item"], severity="error")), *good[1:]],
             [good[0], notice, notice, *good[1:]],
             [good[0], dict(notice, item=dict(notice["item"], message="other")), *good[1:]],
             [*good[:2], notice, *good[2:]],

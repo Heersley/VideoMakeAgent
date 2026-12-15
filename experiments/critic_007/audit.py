@@ -9,8 +9,10 @@ from pathlib import Path
 from langchain_core.tools import StructuredTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
-from critic import codex_isolated
+from critic import app_server, codex_isolated
 from critic.harness import ROLE
+from critic.inference import Request
+from critic.protocol import instructions
 from critic.references import screening_tools
 from critic.screening import Film
 from experiments.critic_001.visual import sheets
@@ -59,12 +61,22 @@ def audit(trial, video, drawn):
     assert len(calls) == len(result["actions"]) + 1 <= limit + 1
     threads = set()
     direct = 0
+    turns = set()
+    previous_images = 0
     for i, root in enumerate(calls):
         response = root / "response"
         info = read(response / "run.json")
         assert info["exit_code"] == 0
-        if info.get("transport") == "chat-completions":
+        if info.get("transport") in ("chat-completions", "langchain"):
             direct += 1
+        elif info.get("transport") == "codex_app_server":
+            assert not info["inspect"] and info["turn_id"] not in turns
+            turns.add(info["turn_id"])
+            threads.add(info["thread_id"])
+            events = [
+                json.loads(line) for line in (response / "events.jsonl").read_bytes().splitlines()
+            ]
+            app_server.check_log(events, info, (response / "raw.md").read_bytes().decode())
         else:
             assert not info["inspect"]
             events = (response / "events.jsonl").read_bytes().splitlines()
@@ -76,6 +88,21 @@ def audit(trial, video, drawn):
                 assert usage == info["usage"]
         prompt = (response / "prompt.txt").read_text(encoding="utf-8")
         packet = json.loads(prompt.split("\n", 1)[1])
+        if info.get("transport") == "codex_app_server":
+            assert info["start"] == (len(history) - 1 if i else 0)
+            assert info["image_start"] == previous_images
+            assert info["images_sent"] == len(images) - previous_images
+            urls = ["data:image/jpeg;base64," + base64.b64encode(b).decode() for b in images]
+            request = Request(
+                ROLE + "\n" + instructions(False),
+                packet["history"],
+                urls,
+                packet["available_actions"],
+                limit - i,
+            )
+            sent = app_server.turn_input(request, info["start"], previous_images)
+            assert app_server.digest(sent) == info["input_digest"]
+            previous_images = len(images)
         if "references_sha256" in result:
             assert packet["available_actions"] == (schemas if i < limit else [])
             assert [h["name"] for h in packet["history"]] == [
@@ -85,7 +112,7 @@ def audit(trial, video, drawn):
             ]
         assert {s["name"] for s in packet["available_actions"]} == (
             set()
-            if (direct or info.get("transport") == "codex_isolated") and i == limit
+            if (turns or direct or info.get("transport") == "codex_isolated") and i == limit
             else set(tools)
         )
         assert [[h["role"], h["content"]] for h in packet["history"]] == history
@@ -113,6 +140,10 @@ def audit(trial, video, drawn):
                     images.append(base64.b64decode(block["image_url"]["url"].split(",")[1]))
                     content.append(f"[附图 {len(images)}]")
         history.append(["tool", content])
+    if turns:
+        assert len(turns) == len(calls) and len(threads) == 1
+        print("Verified", len(turns), "App Server turns")
+        return
     assert len(calls) in (len(threads), direct)
     print("Verified", len(calls), "direct requests" if direct else "CLI threads")
 

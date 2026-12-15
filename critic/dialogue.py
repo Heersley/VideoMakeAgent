@@ -1,84 +1,30 @@
-"""Post-review conversation. Each invocation runs in the independent Critic process."""
+"""Optional discussion. Deliver only committed replies after verifying the sealed review."""
 
 import argparse
 import json
+import os
+import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from uuid import uuid4
 
 from langchain_core.messages import (
-    AIMessage,
     HumanMessage,
     messages_from_dict,
     messages_to_dict,
 )
-from langchain_core.tools import tool
-from langchain_core.utils.function_calling import convert_to_openai_tool
 
 from creative_library.access import load_snapshot
-from critic.harness import DEFAULT_ACTION_BUDGET, ROLE, run_turn
+from critic.harness import run_turn
 from critic.inference import InferenceModel
+from critic.protocol import DEFAULT_ACTION_BUDGET, DIALOGUE
 from critic.references import screening_tools
 from critic.screening import Film
 from tools.render_text import make_screen_lookup
 from tools.text_review import sha256
 
-DIALOGUE = ROLE + (
-    "首次独立评审已经封存。现在与 Director 讨论，后续 human 消息来自 Director。"
-    "可以自主发起话题、回答、提问、保留异议或不发消息。作品 A 仍是首评原片。"
-)
 INVITATION = "Director 已开放讨论，是否发消息和讨论什么由你决定。"
-
-
-@tool(return_direct=True)
-def message_director(message: str) -> AIMessage:
-    """向本次讨论的 Director 发送一条文字消息并结束本轮。可主动补充意见或提问。"""
-    if not message.strip():
-        raise ValueError("Empty Critic message")
-    # Delivery happens only when the sealed materials have been checked again
-    # and the caller commits the complete turn. Never invoke a host agent here.
-    return AIMessage(content=message, additional_kwargs={"communication": "message_director"})
-
-
-CONTACT = convert_to_openai_tool(message_director)["function"]
-
-
-class DialogueModel(InferenceModel):
-    def available_actions(self, role, observations):
-        if role != DIALOGUE:
-            raise ValueError("Communication is unavailable in independent reviews")
-        # A terminal choice, independent of the observation budget.
-        return [*observations, CONTACT]
-
-    def protocol(self, remaining):
-        return (
-            "只返回一行 JSON。"
-            '调用 {"action":"动作名","args":{参数名:参数值}}。'
-            '用 message_director 发消息，或用 {"pass":true} 不发消息结束本轮。'
-            f"本轮剩余观察动作上限 {remaining}。\n"
-        )
-
-    def parse_answer(self, answer, schemas):
-        if isinstance(answer, dict) and set(answer) == {"pass"} and answer["pass"] is True:
-            return AIMessage(content="", additional_kwargs={"communication": "pass"})
-        if isinstance(answer, dict) and answer.get("action") == "message_director":
-            args = answer.get("args")
-            if (
-                CONTACT not in schemas
-                or set(answer) != {"action", "args"}
-                or not isinstance(args, dict)
-                or set(args) != {"message"}
-                or not isinstance(args["message"], str)
-            ):
-                raise ValueError("Invalid or unavailable message_director")
-            return message_director.invoke(args)
-        # Legacy clients may still return question or final.
-        if isinstance(answer, dict) and set(answer) == {"question"}:
-            question = answer["question"]
-            if isinstance(question, str) and question.strip():
-                return AIMessage(content=question, additional_kwargs={"question": True})
-            raise ValueError("Empty question")
-        return super().parse_answer(answer, schemas)
 
 
 def _materials(trial, video, drawn):
@@ -164,21 +110,61 @@ def read_review(folder):
         return messages[-1].content
 
 
-def message_critic(folder, message, *, model=None, limit=DEFAULT_ACTION_BUDGET):
+def _receipt(db, key, message):
+    if not db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='receipts'"
+    ).fetchone():
+        return None
+    row = db.execute(
+        "SELECT t.id,t.kind,t.critic,t.director FROM receipts r JOIN turns t ON t.id=r.turn_id WHERE r.id=?",
+        (key,),
+    ).fetchone()
+    if row is None:
+        return None
+    if row[3] != message:
+        raise ValueError("Discussion request id reused for a different message")
+    return {"id": row[0], "kind": row[1], "critic": row[2]}
+
+
+def message_critic(folder, message, *, model=None, limit=DEFAULT_ACTION_BUDGET, request_id=None):
     """Open one optional exchange with the Critic of this sealed review."""
     if not isinstance(message, str) or not message.strip():
         raise ValueError("Empty Director message")
+    if type(limit) is not int or not 0 <= limit <= DEFAULT_ACTION_BUDGET:
+        raise ValueError("Invalid discussion budget")
+    if request_id is None:
+        request_id = uuid4().hex
+    if not isinstance(request_id, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,96}", request_id):
+        raise ValueError("Invalid request id")
+    folder = Path(folder).resolve()
+    with closing(_connect(folder, readonly=True)) as db:
+        cached = _receipt(db, request_id, message)
+        if cached:
+            _verified_review(db)
+            return cached
+    if model is None and os.getenv("VMA_CRITIC_BACKEND", "").strip() == "codex_isolated":
+        from critic.worker import exchange
+
+        return exchange(folder, message, limit, request_id)
+    bridge = InferenceModel(
+        work=folder / "calls", action_budget=limit, discussion=True, provider=model
+    )
+    return _exchange(folder, message, limit, request_id, bridge)
+
+
+def _exchange(folder, message, limit, request_id, bridge):
+    """Use committed history only. No write lock while decoding media or waiting for a provider."""
     with closing(_connect(folder)) as db, db:
-        # Serialize writers, including inference. A failed run commits no partial turn.
-        db.execute("BEGIN IMMEDIATE")
         trial, video, drawn, hashes, prior = _verified_review(db)
-        for (saved,) in db.execute("SELECT messages FROM turns ORDER BY id"):
+        cached = _receipt(db, request_id, message)
+        if cached:
+            return cached
+        last_id = 0
+        for last_id, saved in db.execute("SELECT id,messages FROM turns ORDER BY id"):
             prior.extend(messages_from_dict(json.loads(saved)))
         film = Film(video, make_screen_lookup(drawn, video=video))
-        if model is None:
-            model = DialogueModel(work=Path(folder).resolve() / "calls", action_budget=limit)
         state = run_turn(
-            model,
+            bridge,
             [*prior, HumanMessage(content=message)],
             screening_tools(film, trial, hashes[str(video)], hashes.get("references_sha256")),
             limit=limit,
@@ -205,10 +191,17 @@ def message_critic(folder, message, *, model=None, limit=DEFAULT_ACTION_BUDGET):
             kind = "message"
         elif communication == "pass":
             kind = "pass"
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT coalesce(max(id),0) FROM turns").fetchone()[0] != last_id:
+            raise RuntimeError("Discussion changed during inference")
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS receipts(id TEXT PRIMARY KEY, turn_id INTEGER UNIQUE)"
+        )
         row = db.execute(
             "INSERT INTO turns(director,kind,critic,messages) VALUES (?,?,?,?)",
             (message, kind, last.content, json.dumps(messages_to_dict(turn), ensure_ascii=False)),
         )
+        db.execute("INSERT INTO receipts VALUES (?,?)", (request_id, row.lastrowid))
         return {"id": row.lastrowid, "kind": kind, "critic": last.content}
 
 
@@ -227,13 +220,20 @@ def main():
         "--invite", action="store_true", help="let the Critic choose a topic or pass"
     )
     choice.add_argument("--history", action="store_true")
+    parser.add_argument(
+        "--request-id", help="repeat an already committed exchange without inference"
+    )
     args = parser.parse_args()
     if args.review:
         result = {"review": read_review(args.folder)}
     elif args.history:
         result = history(args.folder)
     else:
-        result = message_critic(args.folder, INVITATION if args.invite else args.message_critic)
+        result = message_critic(
+            args.folder,
+            INVITATION if args.invite else args.message_critic,
+            request_id=args.request_id,
+        )
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
