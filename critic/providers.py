@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from langchain.chat_models import init_chat_model
+from langchain_core.globals import get_llm_cache
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from critic import codex_isolated
@@ -55,10 +56,7 @@ class ChatAPI:
             self.endpoint,
             json={
                 "model": self.model,
-                "messages": [
-                    {"role": "system", "content": request.system},
-                    {"role": "user", "content": request.content()},
-                ],
+                "messages": request.chat_input(info),
                 "stream": False,
             },
         )
@@ -85,15 +83,18 @@ class LangChainChat:
     transport = "langchain"
 
     def __init__(self, model, name):
+        if model.cache is not False and (model.cache is not None or get_llm_cache() is not None):
+            model = model.model_copy(update={"cache": False})
         self.model = model
         self.name = name
 
     def complete(self, request, info, folder):
         info["model"] = self.name
+        system, user = request.chat_input(info)
         reply = self.model.invoke(
             [
-                SystemMessage(content=request.system),
-                HumanMessage(content=request.content()),
+                SystemMessage(content=system["content"]),
+                HumanMessage(content=user["content"]),
             ]
         )
         if (

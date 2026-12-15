@@ -11,7 +11,7 @@ from langchain.agents import create_agent
 from langchain.agents.middleware import ToolCallLimitMiddleware
 from langchain_core.messages import HumanMessage
 
-from critic.protocol import ACTION_NAMES, DEFAULT_ACTION_BUDGET, ROLE
+from critic.protocol import DEFAULT_ACTION_BUDGET, OBSERVATIONS, ROLE
 from tools.render_text import make_screen_lookup
 
 _media = WeakKeyDictionary()
@@ -20,7 +20,7 @@ _media = WeakKeyDictionary()
 def _register_media(*functions):
     """Register only internal factory outputs, never caller-supplied tool names."""
     for fn in functions:
-        if fn.__name__ not in ACTION_NAMES:
+        if fn.__name__ not in OBSERVATIONS:
             raise ValueError("Unknown observation tool")
         _media[fn] = fn.__name__
     return list(functions)
@@ -49,7 +49,7 @@ def frame_blocks(video, second, *, max_edge=1280):
         url = "data:image/jpeg;base64," + base64.b64encode(jpg).decode("ascii")
         return [
             {"type": "text", "text": f"{index / fps:.4f} 秒，全长 {count / fps:.4f} 秒"},
-            {"type": "image_url", "image_url": {"url": url}},
+            {"type": "image_url", "image_url": {"url": url, "sample_seconds": [index / fps]}},
         ]
     finally:
         cap.release()
@@ -85,21 +85,30 @@ def run_turn(model, messages, tools, *, limit, role):
     names = set()
     for fn in tools:
         name = getattr(fn, "__name__", None)
-        if name not in ACTION_NAMES or name in names or _media.get(fn) != name:
+        if name not in OBSERVATIONS or name in names or _media.get(fn) != name:
             raise ValueError("Unregistered or duplicate Critic tool")
         names.add(name)
+    from critic.inference import InferenceModel
+
+    # The protocol counts restorations as observations. Bookkeeping has its
+    # own finite quota and cannot increase the observation limit.
+    ceiling = limit
+    if isinstance(model, InferenceModel) and model.context is not None:
+        if model.action_budget != limit:
+            raise ValueError("Mismatched observation budget")
+        tools = [model.context.archive.capture(tool) for tool in tools]
+        tools.append(model.context.tool())
+        ceiling += limit
     graph = create_agent(
         model,
         tools=tools,
         system_prompt=role,
-        middleware=[ToolCallLimitMiddleware(run_limit=limit, exit_behavior="continue")],
+        middleware=[ToolCallLimitMiddleware(run_limit=ceiling, exit_behavior="continue")],
     )
-    config = {"recursion_limit": 10 * limit + 12}
+    config = {"recursion_limit": 10 * ceiling + 12}
     # A graph run borrows its transport for the whole observation loop. The
     # discussion runtime may already own a longer-lived transport.
     from langsmith import tracing_context
-
-    from critic.inference import InferenceModel
 
     with (
         tracing_context(enabled=False),

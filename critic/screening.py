@@ -51,11 +51,12 @@ def _overview(video, film, start, end, pages, count, fps):
     indices = [first + index for index in samples(stop - first, pages)]
     images, _ = sheets(video, film, indices=indices)
     blocks = []
-    for image in images:
+    for page, image in enumerate(images):
         buf = io.BytesIO()
         image.save(buf, "JPEG", quality=94, subsampling=0)
         url = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
-        blocks.append({"type": "image_url", "image_url": {"url": url}})
+        times = [n / fps for n in indices[12 * page:12 * (page + 1)]]
+        blocks.append({"type": "image_url", "image_url": {"url": url, "sample_seconds": times}})
     return blocks
 
 

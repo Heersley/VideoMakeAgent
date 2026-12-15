@@ -4,6 +4,7 @@ import base64
 import importlib.util
 import json
 import os
+import re
 import tempfile
 import threading
 import tomllib
@@ -35,6 +36,26 @@ if HAS_CHAIN:
     from experiments.critic_007.audit import audit
     from experiments.critic_007.run import screen
     from tools.render_text import make_screen_lookup
+
+
+def packet_from(blocks):
+    *history, state = [json.loads(b["text"]) for b in blocks if b["type"] == "text"]
+    return {"history": history, **state}
+
+
+def attachments(blocks):
+    return [b["image_url"]["url"] for b in blocks if b["type"] == "image_url"]
+
+
+def sample_count(blocks):
+    packet = packet_from(blocks)
+    state = packet["context"]
+    images = attachments(blocks)
+    assert len(set(images)) == len(images) == state["attachments"]
+    references = re.findall(r"\[附图 (\d+)\]", str(packet["history"]))
+    assert set(map(int, references)) == set(range(1, len(images) + 1))
+    assert len(references) == state["images"]
+    return state["images"]
 
 
 class Endpoint(BaseHTTPRequestHandler):
@@ -107,7 +128,8 @@ class InferenceTest(unittest.TestCase):
             audit(self.root / "trial", self.video, self.drawn)
         self.assertEqual(len(self.server.requests), 6)
         self.assertEqual(
-            [len(b["messages"][1]["content"]) - 1 for b in self.server.requests], [0, 1, 7, 7, 7, 7]
+            [sample_count(b["messages"][1]["content"]) for b in self.server.requests],
+            [0, 1, 7, 7, 7, 7],
         )
         for i, body in enumerate(self.server.requests):
             self.assertEqual(set(body), {"messages", "model", "stream"})
@@ -115,15 +137,21 @@ class InferenceTest(unittest.TestCase):
             self.assertNotIn(str(self.root.name), json.dumps(body))
             self.assertNotIn("test-only-secret", json.dumps(body))
             blocks = body["messages"][1]["content"]
-            data = json.loads(blocks[0]["text"])
+            data = packet_from(blocks)
             self.assertEqual(
-                {t["name"] for t in data["available_actions"]},
+                set(data["available_actions"]),
                 {"inspect_clip", "inspect_frame", "find_screen_text"}
+                | ({"manage_context"} if i else set())
                 | ({"message_director"} if i >= 3 else set()),
             )
             self.assertTrue(
-                all(p["image_url"]["url"].startswith("data:image/jpeg;base64,") for p in blocks[1:])
+                all(url.startswith("data:image/jpeg;base64,") for url in attachments(blocks))
             )
+            if i not in (0, 3):
+                prior = self.server.requests[i - 1]["messages"]
+                self.assertEqual(prior[0], body["messages"][0])
+                prefix = prior[1]["content"][:-1]
+                self.assertEqual(prefix, blocks[: len(prefix)])
         self.assertIn("director answer", json.dumps(self.server.requests[-1]))
         self.assertNotIn("director answer", json.dumps(self.server.requests[0]))
 
@@ -148,7 +176,7 @@ class InferenceTest(unittest.TestCase):
         self.assertEqual(len(self.server.requests), 3)
         self.respond(action="message_director", args={"message": "One more thought"})
         self.assertEqual(message_critic(folder, "more?")["id"], 3)
-        latest = json.loads(self.server.requests[-1]["messages"][1]["content"][0]["text"])
+        latest = packet_from(self.server.requests[-1]["messages"][1]["content"])
         self.assertEqual(latest["history"][-2]["communication"], "pass")
         self.assertEqual(latest["history"][-2]["content"], [""])
         audit(self.root / "trial", self.video, self.drawn)
@@ -193,9 +221,9 @@ class InferenceTest(unittest.TestCase):
         self.respond(final="done")
         screen(self.root, self.video, self.drawn)
         inputs = [b["messages"][1]["content"] for b in self.server.requests]
-        self.assertEqual([len(items) - 1 for items in inputs], [0, 0, 6])
-        self.assertNotIn("100%", inputs[0][0]["text"])
-        self.assertIn("100%", inputs[1][0]["text"])
+        self.assertEqual([len(attachments(items)) for items in inputs], [0, 0, 6])
+        self.assertNotIn("100%", str(packet_from(inputs[0])))
+        self.assertIn("100%", str(packet_from(inputs[1])))
         audit(self.root / "trial", self.video, self.drawn)
 
     def test_clip_overview_is_bounded_and_uses_requested_interval(self):
@@ -231,9 +259,9 @@ class InferenceTest(unittest.TestCase):
         for offset in (0, 11):
             for i in range(11):
                 messages = self.server.requests[offset + i]["messages"]
-                self.assertIn(f"动作上限 {10 - i}。", messages[1]["content"][0]["text"])
-                packet = json.loads(messages[1]["content"][0]["text"])
-                names = {item["name"] for item in packet["available_actions"]}
+                packet = packet_from(messages[1]["content"])
+                self.assertIn(f"动作上限 {10 - i}。", packet["budget"])
+                names = set(packet["available_actions"])
                 self.assertEqual("message_director" in names, offset > 0)
                 self.assertEqual(bool(names - {"message_director"}), i < 10)
                 if offset == 0:
@@ -303,12 +331,13 @@ class InferenceTest(unittest.TestCase):
         self.assertEqual(discuss(folder, "explain")["critic"], "discussion")
         audit(trial, self.video, self.drawn)
         packets = [r["messages"][1]["content"] for r in self.server.requests]
-        self.assertEqual([len(p) - 1 for p in packets], [0, 0, 6, 7, 8, 8, 8])
+        self.assertEqual([sample_count(p) for p in packets], [0, 0, 6, 7, 8, 8, 8])
         for i, packet in enumerate(packets):
-            body = json.loads(packet[0]["text"])
+            body = packet_from(packet)
             self.assertEqual(
-                {t["name"] for t in body["available_actions"]},
+                set(body["available_actions"]),
                 {"inspect_frame", "inspect_clip", "find_screen_text", "search_reference"}
+                | ({"manage_context"} if i else set())
                 | ({"message_director"} if i >= 5 else set()),
             )
             self.assertNotIn("HOST_", str(body))
@@ -318,7 +347,7 @@ class InferenceTest(unittest.TestCase):
                 self.assertNotIn("explain", str(body))
         self.assertNotIn("R1234abcd", str(packets[0]))
         self.assertNotIn("光点", str(packets[0]))
-        hit = json.loads(json.loads(packets[1][0]["text"])["history"][-1]["content"][0])
+        hit = json.loads(packet_from(packets[1])["history"][-1]["content"][0])
         self.assertEqual(
             hit["matches"], [{"film": "R1234abcd", "tags": "光点 几何", "duration": 1}]
         )
@@ -361,7 +390,7 @@ class InferenceTest(unittest.TestCase):
             message_critic(folder, "retry"), {"id": 1, "kind": "message", "critic": "recovered"}
         )
         self.assertEqual(len(history(folder)), 1)
-        packet = self.server.requests[-1]["messages"][1]["content"][0]["text"]
+        packet = str(packet_from(self.server.requests[-1]["messages"][1]["content"]))
         self.assertNotIn("interrupted", packet)
         self.assertIn("sealed", packet)
         audit(self.root / "trial", self.video, self.drawn)
@@ -414,7 +443,7 @@ class InferenceTest(unittest.TestCase):
             self.respond(action="search_reference", args={"query": "*"})
         self.respond(final="enough")
         screen(self.root, self.video, self.drawn, references=self.root, work="subject")
-        packet = json.loads(self.server.requests[-1]["messages"][1]["content"][0]["text"])
+        packet = packet_from(self.server.requests[-1]["messages"][1]["content"])
         self.assertEqual(packet["available_actions"], [])
         audit(self.root / "trial", self.video, self.drawn)
 

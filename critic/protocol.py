@@ -16,7 +16,9 @@ DIALOGUE = ROLE + (
     "可以自主发起话题、回答、提问、保留异议或不发消息。作品 A 仍是首评原片。"
 )
 MEDIA_NAMES = frozenset({"inspect_frame", "inspect_clip", "find_screen_text"})
-ACTION_NAMES = MEDIA_NAMES | {"search_reference"}
+MANAGE = "manage_context"
+OBSERVATIONS = MEDIA_NAMES | {"search_reference"}
+ACTION_NAMES = OBSERVATIONS | {MANAGE}
 DEFAULT_ACTION_BUDGET = 10
 
 

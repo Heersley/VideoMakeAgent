@@ -32,6 +32,10 @@ def audit(trial, video, drawn):
     film = Film(video, make_screen_lookup(drawn, video=video))
     result = read(trial / "result.json")
     bound = screening_tools(film, trial, sha256(video), result.get("references_sha256"))
+    if result.get("format") == 2:
+        from critic.replay import replay
+
+        return replay(trial, result, opening(video), bound)
     tools = {fn.__name__: fn for fn in bound}
     if "references_sha256" in result:
         # Legacy trials used earlier descriptions. Check the entire new schema,

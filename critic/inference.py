@@ -1,12 +1,14 @@
 """One audited LangChain model boundary, shared by independent and discussion graphs."""
 
 import base64
+import hashlib
 import json
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
+from typing import Literal
 from uuid import uuid4
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -15,11 +17,14 @@ from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import Field, PrivateAttr
 
 from critic import codex_isolated
+from critic.context import CapacityError, Context, Window, is_edit
+from critic.evidence import history_blocks, manifest
 from critic.protocol import (
     ACTION_NAMES,
     CONTACT,
     DEFAULT_ACTION_BUDGET,
     DIALOGUE,
+    MANAGE,
     decode,
     instructions,
     parse_answer,
@@ -33,34 +38,6 @@ def encode(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False)
 
 
-def history_blocks(messages):
-    """Render portable content only. Never replay a provider's private reasoning or metadata."""
-    history, images = [], []
-    for msg in messages:
-        parts = []
-        calls = getattr(msg, "tool_calls", [])
-        for part in msg.content_blocks:
-            if part["type"] == "text":
-                parts.append(part["text"])
-            elif part["type"] == "image":
-                if part.get("mime_type") != "image/jpeg" or not part.get("base64"):
-                    raise ValueError("Expected embedded JPEG")
-                images.append("data:image/jpeg;base64," + part["base64"])
-                parts.append(f"[附图 {len(images)}]")
-            elif part["type"] == "tool_call" and msg.type == "ai":
-                if not any(
-                    all(part[k] == call[k] for k in ("name", "id", "args")) for call in calls
-                ):
-                    raise ValueError("Unmatched tool call")
-            elif part["type"] != "reasoning" or msg.type != "ai":
-                raise ValueError("Unsupported block")
-        entry = {"role": msg.type, "content": parts or [""], "calls": calls, "name": msg.name}
-        if msg.type == "ai" and "communication" in msg.additional_kwargs:
-            entry["communication"] = msg.additional_kwargs["communication"]
-        history.append(entry)
-    return history, images
-
-
 @dataclass
 class Request:
     system: str
@@ -69,23 +46,95 @@ class Request:
     actions: list
     remaining: int
 
+    context: dict | None = None
+    store: object = None
+
+    def state(self):
+        state = {"budget": f"剩余观察动作上限 {self.remaining}。"}
+        if self.context is not None:
+            state["context"] = self.context
+        return state
+
     def packet(self, start=0):
         return encode(
-            {
-                "available_actions": self.actions,
-                "history": self.history[start:],
-                "budget": f"剩余观察动作上限 {self.remaining}。",
-            }
+            {"available_actions": self.actions, "history": self.history[start:], **self.state()}
         )
 
+    def urls(self, start=0):
+        for image in self.images[start:]:
+            yield self.store.url(image) if self.store else image
+
     def content(self):
-        return [
-            {"type": "text", "text": self.packet()},
-            *({"type": "image_url", "image_url": {"url": url}} for url in self.images),
+        if not self.store:
+            return [
+                {"type": "text", "text": self.packet()},
+                *({"type": "image_url", "image_url": {"url": v}} for v in self.urls()),
+            ]
+        # Keep text and JPEGs adjacent and append-only. Changing the remaining
+        # budget must not invalidate a prefix containing earlier observations.
+        blocks = []
+        images = iter(self.urls())
+        for entry in self.history:
+            blocks.append({"type": "text", "text": encode(entry)})
+            for _ in entry.get("image_positions", []):
+                blocks.append({"type": "image_url", "image_url": {"url": next(images)}})
+        state = {"available_actions": [s["name"] for s in self.actions], **self.state()}
+        blocks.append({"type": "text", "text": encode(state)})
+        return blocks
+
+    def prompt(self):
+        return self.system.replace("\n", " ") + "\n" + self.packet()
+
+    def chat_input(self, info):
+        """Record what crossed the model boundary, before any SDK transformations."""
+        messages = [
+            {"role": "system", "content": self.system},
+            {"role": "user", "content": self.content()},
         ]
+        info["input_digest"] = hashlib.sha256(encode(messages).encode()).hexdigest()
+        return messages
+
+    def validate(self, message, memory):
+        if memory is None or not message.tool_calls:
+            return
+        (call,) = message.tool_calls
+        if call["name"] == MANAGE:
+            if is_edit(call) and not self.context["management_remaining"]:
+                raise ValueError("Context management budget exhausted")
+            memory.window.check(**call["args"])
 
 
-def infer(session, request, root, discussion):
+def prepare(messages, schemas, budget, discussion, protocol, memory):
+    if not messages or messages[0].type != "system" or not isinstance(messages[0].content, str):
+        raise ValueError("Missing Critic role")
+    role = messages[0].content
+    if discussion != (role == DIALOGUE):
+        raise ValueError("Mismatched Critic phase")
+    store = memory.archive if memory else None
+    history, images = history_blocks(messages, store)
+    start = max(i for i, item in enumerate(history) if item["role"] == "human")
+    calls = [c for h in history[start:] for c in h["calls"]]
+    edits = sum(map(is_edit, calls))
+    remaining = budget - len(calls) + edits
+    if remaining < 0 or edits > budget:
+        raise ValueError("Critic budget exceeded")
+    system = role + "\n" + protocol(remaining)
+    status = None
+    actions = list(schemas) if remaining else []
+    if memory:
+        window = memory.window = Window(history, images, memory.limits)
+        history, images = window.rows, window.images
+        status = window.status(budget - edits)
+        if not window.original:
+            actions = [s for s in actions if s["name"] != MANAGE]
+        system += "\n相同编号的附图对应同一张图片，可在不同时间出现。"
+        system += "\n工具定义 " + encode([*schemas, *([CONTACT] if discussion else [])])
+    if discussion:
+        actions.append(CONTACT)
+    return Request(system, history, images, actions, remaining, status, store)
+
+
+def infer(session, request, root, discussion, memory):
     """Persist the same request and verified result for every transport, even injected models."""
     response = root / "response"
     packet = root / "packet"
@@ -98,16 +147,27 @@ def infer(session, request, root, discussion):
         "exit_code": 1,
     }
     try:
-        prompt = request.system.replace("\n", " ") + "\n" + request.packet()
+        prompt = request.prompt()
         codex_isolated._check_prompt(prompt)
         (response / "prompt.txt").write_bytes(prompt.encode())
-        for index, url in enumerate(request.images, 1):
-            (packet / f"{index}.jpg").write_bytes(
-                base64.b64decode(url.split(",", 1)[1], validate=True)
+        if request.store:
+            (packet / "images.json").write_bytes(encode(request.images).encode())
+            info.update(
+                step=sum(len(h["calls"]) for h in request.history),
+                context=request.context,
+                active_images=len(request.images),
+                images_sent=len(request.images),
+                prompt_bytes=len(prompt.encode()),
             )
+        else:
+            for index, url in enumerate(request.images, 1):
+                (packet / f"{index}.jpg").write_bytes(
+                    base64.b64decode(url.split(",", 1)[1], validate=True)
+                )
         raw = session.complete(request, info, response)
         (response / "raw.md").write_bytes(raw.encode())
         message = parse_answer(decode(raw), request.actions, discussion=discussion)
+        request.validate(message, memory)
         if hasattr(session, "accepted"):
             session.accepted(request, history_blocks([message])[0][0])
         info["exit_code"] = 0
@@ -121,9 +181,12 @@ def infer(session, request, root, discussion):
 
 
 class InferenceModel(BaseChatModel):
+    # A global LangChain answer cache would bypass per-review provenance and auditing.
+    cache: Literal[False] = False
     work: Path
     action_budget: int = DEFAULT_ACTION_BUDGET
     discussion: bool = False
+    context: Context | None = Field(default=None, exclude=True, repr=False)
     provider: BaseChatModel | None = Field(default=None, exclude=True, repr=False)
     _session: object = PrivateAttr(default=None)
 
@@ -153,20 +216,34 @@ class InferenceModel(BaseChatModel):
         return instructions(self.discussion)
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
-        if not messages or messages[0].type != "system" or not isinstance(messages[0].content, str):
-            raise ValueError("Missing Critic role")
-        role = messages[0].content
-        if self.discussion != (role == DIALOGUE):
-            raise ValueError("Mismatched Critic phase")
-        history, images = history_blocks(messages)
-        start = max(i for i, item in enumerate(history) if item["role"] == "human")
-        remaining = max(0, self.action_budget - sum(len(item["calls"]) for item in history[start:]))
-        actions = list(kwargs.get("schemas", [])) if remaining else []
-        if self.discussion:
-            actions.append(CONTACT)
-        request = Request(
-            role + "\n" + self.protocol(remaining), history, images, actions, remaining
-        )
+        try:
+            request = prepare(
+                messages,
+                kwargs.get("schemas", []),
+                self.action_budget,
+                self.discussion,
+                self.protocol,
+                self.context,
+            )
+        except CapacityError:
+            # The observation is valid, even though no further inference is possible.
+            # Retain its provenance outside the sealed trial and committed dialogue.
+            from langchain_core.messages import messages_from_dict
+
+            start = max(i for i, m in enumerate(messages) if m.type == "human")
+            saved = self.context.archive.serialize(messages[start:])
+            interruption = {
+                "reason": "evidence_capacity",
+                "messages": saved,
+                "evidence": manifest(messages_from_dict(saved)),
+            }
+            self.work.mkdir(parents=True, exist_ok=True)
+            (self.work / f"interrupted-{uuid4().hex}.json").write_bytes(
+                encode(interruption).encode()
+            )
+            raise
         with self.session():
-            answer = infer(self._session, request, self.work / uuid4().hex, self.discussion)
+            answer = infer(
+                self._session, request, self.work / uuid4().hex, self.discussion, self.context
+            )
         return ChatResult(generations=[ChatGeneration(message=answer)])

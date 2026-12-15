@@ -12,7 +12,7 @@
 
 ## 当前可用的能力
 
-项目处于独立审片阶段。Director 在创作宿主中工作。渲染时可[记录实际绘制的文字](docs/TEXT_REVIEW.md)，供独立 Critic 查询。Critic 自主决定看哪些画面、查哪些文字、何时提交评语。首评封存后，Director 可以与 Critic 逐轮讨论。完整的自动创作流程仍在开发中。
+项目处于独立审片阶段。Director 在创作宿主中工作。渲染时可[记录实际绘制的文字](docs/TEXT_REVIEW.md)，供独立 Critic 查询。Critic 使用独立的 LangChain Harness，自主决定看哪些画面、查哪些文字、何时提交评语。它可以按本场编号保留、折叠和复看已取得的证据。首评封存后，Director 可以与 Critic 逐轮讨论。完整的自动创作流程仍在开发中。
 
 ## 从本地测试开始
 

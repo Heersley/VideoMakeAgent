@@ -1,12 +1,15 @@
 """Open single-film screening. No authoring inputs or previous review state."""
 
 import argparse
+from dataclasses import asdict
 from pathlib import Path
 
-from langchain_core.messages import messages_to_dict
+from langchain_core.messages import messages_from_dict
 
 from creative_library.access import freeze
+from critic.context import Context, Limits
 from critic.dialogue import seal
+from critic.evidence import Images, manifest
 from critic.harness import DEFAULT_ACTION_BUDGET, run_agent
 from critic.inference import InferenceModel, settings
 from critic.references import screening_tools
@@ -33,11 +36,22 @@ def screen(batch, video, drawn, *, references=None, work=None, model=None):
     trial.mkdir()
     snapshot = freeze(references, trial, work, source[0]) if references is not None else None
     tools = screening_tools(film, trial, source[0], snapshot)
-    model = InferenceModel(work=trial / "calls", action_budget=LIMIT, provider=model)
+    context = Context(Images(trial), Limits.configured())
+    model = InferenceModel(
+        work=trial / "calls", action_budget=LIMIT, provider=model, context=context
+    )
     messages = run_agent(model, content, tools, limit=LIMIT)
-    save(trial / "messages.json", messages_to_dict(messages))
+    saved = context.archive.serialize(messages)
+    save(trial / "messages.json", saved)
+    save(trial / "evidence.json", manifest(messages_from_dict(saved)))
     actions = [call for m in messages for call in getattr(m, "tool_calls", [])]
-    result = {"action_budget": LIMIT, "actions": actions, "final": messages[-1].content}
+    result = {
+        "format": 2,
+        "limits": asdict(context.limits),
+        "action_budget": LIMIT,
+        "actions": actions,
+        "final": messages[-1].content,
+    }
     if snapshot:
         result["references_sha256"] = snapshot
     save(trial / "result.json", result)

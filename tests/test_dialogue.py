@@ -31,12 +31,15 @@ if HAS_CHAIN:
         seen: list = Field(default_factory=list)
 
         def bind_tools(self, tools, **kwargs):
-            assert {t.name for t in tools} == {"inspect_clip", "inspect_frame", "find_screen_text"}
-            return self
+            raise AssertionError("Native provider tools must stay unbound")
 
         def _generate(self, messages, **kwargs):
             self.seen.append(messages)
             return super()._generate(messages, **kwargs)
+
+
+def rows(messages):
+    return [json.loads(b["text"]) for b in messages[-1].content[:-1] if b["type"] == "text"]
 
 
 @unittest.skipUnless(HAS_CHAIN, "requires LangChain")
@@ -58,8 +61,8 @@ class DialogueTest(unittest.TestCase):
         screen(self.batch, self.video, self.drawn, model=model)
         self.assertEqual([m.type for m in model.seen[0]], ["system", "human"])
         self.assertTrue(model.seen[0][0].content.startswith(ROLE))
-        packet = json.loads(model.seen[0][1].content[0]["text"])
-        self.assertEqual(packet["history"][-1]["content"], [TASK, "作品编号 A，时长 3.0 秒。"])
+        packet = rows(model.seen[0])
+        self.assertEqual(packet[-1]["content"], [TASK, "作品编号 A，时长 3.0 秒。"])
         self.assertEqual(len(model.seen), 1)
         self.assertFalse((self.trial / "overview.json").exists())
         self.assertEqual(history(self.session), [])
@@ -79,6 +82,7 @@ class DialogueTest(unittest.TestCase):
             self.trial / "raw.md",
             self.trial / "messages.json",
             self.trial / "result.json",
+            self.trial / "evidence.json",
         ]:
             original = path.read_bytes()
             path.write_bytes(original + b" ")
@@ -101,7 +105,7 @@ class DialogueTest(unittest.TestCase):
         result = discuss(self.session, "explain", model=model, limit=1)
         self.assertEqual(result["kind"], "question")
         self.assertTrue(model.seen[0][0].content.startswith(DIALOGUE))
-        messages = json.loads(model.seen[0][-1].content[0]["text"])["history"]
+        messages = rows(model.seen[0])
         self.assertEqual(messages[-2]["content"], ["independent finding"])
         other = Observer(
             responses=[
@@ -111,11 +115,11 @@ class DialogueTest(unittest.TestCase):
         )
         result = discuss(self.session, "beginners", model=other, limit=1)
         self.assertEqual(result, {"id": 2, "kind": "reply", "critic": "answer"})
-        self.assertEqual(other.seen[0][-1].content[-1]["type"], "image_url")
-        request = json.loads(other.seen[0][-1].content[0]["text"])
-        self.assertEqual(request["history"][-2]["content"], ["which audience?"])
-        self.assertEqual(request["history"][-1]["content"], ["beginners"])
-        output = json.loads(other.seen[-1][-1].content[0]["text"])["history"][-1]
+        self.assertEqual(sum(b["type"] == "image_url" for b in other.seen[0][-1].content), 1)
+        request = rows(other.seen[0])
+        self.assertEqual(request[-2]["content"], ["which audience?"])
+        self.assertEqual(request[-1]["content"], ["beginners"])
+        output = rows(other.seen[-1])[-1]
         self.assertEqual(json.loads(output["content"][0])["total"], 1)
         self.assertEqual([m["director"] for m in history(self.session)], ["explain", "beginners"])
         self.assertEqual(before, {p: sha256(p) for p in self.trial.rglob("*") if p.is_file()})

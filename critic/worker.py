@@ -157,7 +157,7 @@ def exchange(folder, message, limit, request_id):
                     (generation, config, payload),
                 )
         proc = None if warm else _spawn(folder, generation)
-        until = time.monotonic() + 60 + 600 * (limit + 1)
+        until = time.monotonic() + 60 + 600 * (2 * limit + 1)
         while time.monotonic() < until:
             row = _row(db)
             if row["generation"] != generation:

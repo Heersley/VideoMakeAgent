@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import threading
+from collections import deque
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -30,8 +31,19 @@ def digest(data):
 
 
 def turn_input(request, start, image_start):
-    text = request.packet(start)
-    images = request.images[image_start:]
+    text = (
+        request.packet(start)
+        if not request.store
+        else json.dumps(
+            {
+                "history": request.history[start:],
+                "available_actions": [s["name"] for s in request.actions],
+                **request.state(),
+            },
+            ensure_ascii=False,
+        )
+    )
+    images = request.urls(image_start)
     if start and request.history[-1]["role"] == "tool":
         output = [{"type": "input_text", "text": text}]
         output.extend({"type": "input_image", "image_url": url} for url in images)
@@ -93,6 +105,7 @@ class AppServer:
         self.retired = set()
         self.prefix = None
         self.image_count = 0
+        self.image_prefix = []
         self.notified = False
 
     def __enter__(self):
@@ -193,9 +206,23 @@ class AppServer:
                 continue
             return name, data
 
-    def _rpc(self, method, params):
+    def _rpc(self, method, params, *, early=None):
         self._send(method, params)
         kind, result = self._receive()
+        # Notifications and RPC responses travel independently. Codex can announce
+        # the turn (and echo its input) before acknowledging turn/start. Keep only
+        # that bounded prefix, then audit it with the acknowledged turn ID below.
+        if early is not None and kind == "turn/started":
+            require(method == "turn/start" and not result["turn"]["items"])
+            early.append((kind, result))
+            kind, result = self._receive()
+            expected = "functionCallOutput" if "toolOutput" in params else "userMessage"
+            for name in ("item/started", "item/completed"):
+                if kind == "result":
+                    break
+                require(kind == name and result["item"]["type"] == expected)
+                early.append((kind, result))
+                kind, result = self._receive()
         require(kind == "result")
         return result
 
@@ -240,7 +267,8 @@ class AppServer:
         self.system, self.notified = system, False
 
     def _turn(self, sent, info, log):
-        result = self._rpc("turn/start", {"threadId": self.thread, **sent})["turn"]
+        early = deque()
+        result = self._rpc("turn/start", {"threadId": self.thread, **sent}, early=early)["turn"]
         require(result["status"] == "inProgress" and not result["items"])
         tid = result["id"]
         info.update(
@@ -254,7 +282,7 @@ class AppServer:
         active = None
         echo = False
         while True:
-            method, data = self._receive()
+            method, data = early.popleft() if early else self._receive()
             entry = {"event": method, "thread": self.thread, "turn": tid}
             if method == "turn/started":
                 require(not started and data["turn"]["id"] == tid and not data["turn"]["items"])
@@ -326,6 +354,7 @@ class AppServer:
             self.thread is None
             or self.system != request.system
             or digest(request.history[:start]) != self.prefix
+            or (request.store and request.images[: self.image_count] != self.image_prefix)
         ):
             start = 0
             self.image_count = 0
@@ -354,3 +383,4 @@ class AppServer:
     def accepted(self, request, answer):
         self.prefix = digest([*request.history, answer])
         self.image_count = len(request.images)
+        self.image_prefix = request.images[:] if request.store else []

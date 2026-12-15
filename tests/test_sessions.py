@@ -26,6 +26,7 @@ if HAS_CHAIN:
 
     from critic import app_server, codex_isolated, worker
     from critic.dialogue import _exchange, history, message_critic
+    from critic.evidence import evidence_id
     from critic.inference import InferenceModel
     from experiments.critic_005.run import render
     from experiments.critic_007.audit import audit
@@ -148,7 +149,8 @@ class AppServerTest(unittest.TestCase):
         self.server.answers.extend(
             [
                 frame,
-                *([lookup] * 9),
+                frame,
+                *([lookup] * 8),
                 {"final": "sealed"},
                 {"pass": True},
                 {"action": "message_director", "args": {"message": "ok"}},
@@ -162,6 +164,8 @@ class AppServerTest(unittest.TestCase):
         self.assertEqual(len({r["thread_id"] for r in rows}), 1)
         self.assertEqual(len({r["turn_id"] for r in rows}), 11)
         self.assertEqual([r["images_sent"] for r in rows], [0, 1] + [0] * 9)
+        self.assertEqual(rows[2]["context"]["images"], 2)
+        self.assertEqual(rows[2]["context"]["attachments"], 1)
         self.assertEqual([r["start"] for r in rows], [0, *range(3, 22, 2)])
         self.assertNotIn("message_director", str(self.server.requests))
         self.assertNotIn(str(self.batch.name), str(self.server.requests))
@@ -177,6 +181,34 @@ class AppServerTest(unittest.TestCase):
         self.assertEqual(b["images_sent"], 0)
         self.assertEqual(len(self.server.requests), 13)
         self.assertIn("sealed", str(self.server.requests[-1]))
+        audit(trial, self.video, self.drawn)
+
+    def test_collapsed_view_replaces_thread_only_and_replays_restored_image(self):
+        keys = [SimpleNamespace(hex=f"{i:032x}") for i in range(3)]
+        key = evidence_id({"id": keys[0].hex})
+        self.server.answers.extend(
+            [
+                {"action": "inspect_frame", "args": {"film": "A", "second": 1}},
+                {
+                    "action": "manage_context",
+                    "args": {"operation": "collapse", "evidence": key, "summary": "glyph"},
+                },
+                {"action": "manage_context", "args": {"operation": "restore", "evidence": key}},
+                {"final": "ok"},
+            ]
+        )
+        with patch("critic.protocol.uuid4", side_effect=keys):
+            screen(self.batch, self.video, self.drawn)
+        trial = self.batch / "trial"
+        rows = records(trial)
+        self.assertEqual(len({r["pid"] for r in rows}), 1)
+        self.assertEqual(len({r["thread_id"] for r in rows}), 2)
+        self.assertEqual([r["images_sent"] for r in rows], [0, 1, 0, 1])
+        self.assertEqual([r["start"] for r in rows], [0, 3, 0, 7])
+        self.assertIn(key, str(self.server.requests[1]))
+        self.assertIn("glyph", str(self.server.requests[2]))
+        self.assertNotIn("data:image", str(self.server.requests[2]))
+        self.assertIn("data:image", str(self.server.requests[3]))
         audit(trial, self.video, self.drawn)
 
     def test_worker_between_clients_and_recovery(self):
@@ -257,6 +289,42 @@ class AppServerTest(unittest.TestCase):
 
 @unittest.skipUnless(HAS_CHAIN, "requires LangChain")
 class BoundaryTest(unittest.TestCase):
+    def test_turn_notification_can_precede_rpc_response_but_never_change_its_id(self):
+        start = ("turn/started", {"turn": {"id": "u", "items": []}})
+        ack = ("result", {"turn": {"id": "u", "status": "inProgress", "items": []}})
+        user = {"type": "userMessage", "id": "first", "content": []}
+        answer = {"type": "agentMessage", "id": "last", "text": "ok"}
+        events = [
+            start,
+            ("item/started", {"turnId": "u", "item": user}),
+            ("item/completed", {"turnId": "u", "item": user}),
+            ("item/started", {"turnId": "u", "item": answer}),
+            ("item/completed", {"turnId": "u", "item": answer}),
+            ("turn/completed", {"turn": {"id": "u", "status": "completed", "items": [answer]}}),
+        ]
+        for i in range(4):
+            srv = app_server.AppServer("unused", None)
+            srv.thread = "t"
+            with (
+                patch.object(srv, "_send"),
+                patch.object(srv, "_receive", side_effect=[*events[:i], ack, *events[i:]]),
+            ):
+                log = io.StringIO()
+                info = {"thread_id": "t"}
+                self.assertEqual(srv._turn({"input": []}, info, log), "ok")
+                self.assertEqual(len(log.getvalue().splitlines()), 6)
+        for bad in [
+            [("turn/started", {"turn": {"id": "wrong", "items": []}}), ack],
+            [start, ("item/started", {"turnId": "u", "item": {"type": "commandExecution"}})],
+            [start, start],
+        ]:
+            with (
+                patch.object(srv, "_send"),
+                patch.object(srv, "_receive", side_effect=bad),
+                self.assertRaises(codex_isolated.IsolationViolation),
+            ):
+                srv._turn({"input": []}, {}, io.StringIO())
+
     def test_forbidden_rpc_and_cross_thread_input(self):
         for event in (
             {"id": 1, "method": "item/tool/call", "params": {}},

@@ -1,6 +1,7 @@
 """Optional discussion. Deliver only committed replies after verifying the sealed review."""
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -12,10 +13,11 @@ from uuid import uuid4
 from langchain_core.messages import (
     HumanMessage,
     messages_from_dict,
-    messages_to_dict,
 )
 
 from creative_library.access import load_snapshot
+from critic.context import Context, Limits
+from critic.evidence import Images, manifest, verify_manifest
 from critic.harness import run_turn
 from critic.inference import InferenceModel
 from critic.protocol import DEFAULT_ACTION_BUDGET, DIALOGUE
@@ -25,12 +27,19 @@ from tools.render_text import make_screen_lookup
 from tools.text_review import sha256
 
 INVITATION = "Director 已开放讨论，是否发消息和讨论什么由你决定。"
+TURN_INDEX = """CREATE TABLE IF NOT EXISTS turn_evidence(
+    turn_id INTEGER PRIMARY KEY REFERENCES turns(id), digest TEXT NOT NULL, observations TEXT NOT NULL
+)"""
 
 
 def _materials(trial, video, drawn):
     files = [trial / name for name in ("messages.json", "raw.md", "result.json")]
+    result = json.loads((trial / "result.json").read_bytes())
+    if result.get("format") == 2:
+        files.append(trial / "evidence.json")
+        verify_manifest(trial, messages_from_dict(json.loads(files[0].read_bytes())))
     hashes = {str(p.resolve()): sha256(p) for p in [*files, video, drawn]}
-    snapshot = json.loads((trial / "result.json").read_bytes()).get("references_sha256")
+    snapshot = result.get("references_sha256")
     if snapshot is not None:
         hashes["references_sha256"] = snapshot
     load_snapshot(trial, hashes[str(video.resolve())], snapshot)
@@ -74,6 +83,7 @@ def seal(folder, trial, video, drawn):
         db.execute("""CREATE TABLE turns (
             id INTEGER PRIMARY KEY, created TEXT DEFAULT CURRENT_TIMESTAMP,
             director TEXT, kind TEXT, critic TEXT, messages TEXT)""")
+        db.execute(TURN_INDEX)
 
 
 def _connect(folder, *, readonly=False):
@@ -110,20 +120,28 @@ def read_review(folder):
         return messages[-1].content
 
 
+def _has_table(db, name):
+    return db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+    ).fetchone()
+
+
 def _receipt(db, key, message):
-    if not db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='receipts'"
-    ).fetchone():
+    if not _has_table(db, "receipts"):
         return None
     row = db.execute(
-        "SELECT t.id,t.kind,t.critic,t.director FROM receipts r JOIN turns t ON t.id=r.turn_id WHERE r.id=?",
+        "SELECT t.id,t.director,t.kind,t.critic,t.messages FROM receipts r JOIN turns t ON t.id=r.turn_id WHERE r.id=?",
         (key,),
     ).fetchone()
     if row is None:
         return None
-    if row[3] != message:
+    if row[1] != message:
         raise ValueError("Discussion request id reused for a different message")
-    return {"id": row[0], "kind": row[1], "critic": row[2]}
+    if _has_table(db, "turn_evidence"):
+        saved = db.execute("SELECT digest FROM turn_evidence WHERE turn_id=?", (row[0],)).fetchone()
+        if saved and saved[0] != _turn_digest(row[1:]):
+            raise ValueError("Discussion record changed")
+    return {"id": row[0], "kind": row[2], "critic": row[3]}
 
 
 def message_critic(folder, message, *, model=None, limit=DEFAULT_ACTION_BUDGET, request_id=None):
@@ -152,6 +170,41 @@ def message_critic(folder, message, *, model=None, limit=DEFAULT_ACTION_BUDGET, 
     return _exchange(folder, message, limit, request_id, bridge)
 
 
+def _turn_digest(row):
+    return hashlib.sha256(json.dumps(row, ensure_ascii=False).encode()).hexdigest()
+
+
+def _restore(db, prior, store, *, legacy):
+    """Keep old databases readable. Check all new turns, including folded observations."""
+    inventory = {}
+    if _has_table(db, "turn_evidence"):
+        inventory = {
+            i: (digest, json.loads(index))
+            for i, digest, index in db.execute(
+                "SELECT turn_id,digest,observations FROM turn_evidence"
+            )
+        }
+    last_id = 0
+    keys = set()
+    for last_id, *row in db.execute(
+        "SELECT id,director,kind,critic,messages FROM turns ORDER BY id"
+    ):
+        messages = messages_from_dict(json.loads(row[-1]))
+        if last_id in inventory:
+            digest, saved = inventory.pop(last_id)
+            if digest != _turn_digest(row) or manifest(messages) != saved:
+                raise ValueError("Discussion record changed")
+            keys.update(key for observation in saved for key in observation["images"])
+        elif not legacy:
+            raise ValueError("Missing discussion evidence")
+        prior.extend(messages)
+    if inventory:
+        raise ValueError("Missing discussion turn")
+    for key in keys:
+        store.verify(key)
+    return last_id
+
+
 def _exchange(folder, message, limit, request_id, bridge):
     """Use committed history only. No write lock while decoding media or waiting for a provider."""
     with closing(_connect(folder)) as db, db:
@@ -159,9 +212,10 @@ def _exchange(folder, message, limit, request_id, bridge):
         cached = _receipt(db, request_id, message)
         if cached:
             return cached
-        last_id = 0
-        for last_id, saved in db.execute("SELECT id,messages FROM turns ORDER BY id"):
-            prior.extend(messages_from_dict(json.loads(saved)))
+        store = Images(folder, sealed=trial)
+        result = json.loads((trial / "result.json").read_bytes())
+        last_id = _restore(db, prior, store, legacy=result.get("format") != 2)
+        bridge.context = Context(store, Limits(**result.get("limits", {})))
         film = Film(video, make_screen_lookup(drawn, video=video))
         state = run_turn(
             bridge,
@@ -191,16 +245,26 @@ def _exchange(folder, message, limit, request_id, bridge):
             kind = "message"
         elif communication == "pass":
             kind = "pass"
+        saved = store.serialize(turn)
+        observations = manifest(messages_from_dict(saved))
+        for observation in observations:
+            for key in observation["images"]:
+                store.verify(key)
+        values = (message, kind, last.content, json.dumps(saved, ensure_ascii=False))
+        index = json.dumps(observations, ensure_ascii=False)
+        digest = _turn_digest(values)
         db.execute("BEGIN IMMEDIATE")
         if db.execute("SELECT coalesce(max(id),0) FROM turns").fetchone()[0] != last_id:
             raise RuntimeError("Discussion changed during inference")
         db.execute(
             "CREATE TABLE IF NOT EXISTS receipts(id TEXT PRIMARY KEY, turn_id INTEGER UNIQUE)"
         )
+        db.execute(TURN_INDEX)
         row = db.execute(
             "INSERT INTO turns(director,kind,critic,messages) VALUES (?,?,?,?)",
-            (message, kind, last.content, json.dumps(messages_to_dict(turn), ensure_ascii=False)),
+            values,
         )
+        db.execute("INSERT INTO turn_evidence VALUES (?,?,?)", (row.lastrowid, digest, index))
         db.execute("INSERT INTO receipts VALUES (?,?)", (request_id, row.lastrowid))
         return {"id": row.lastrowid, "kind": kind, "critic": last.content}
 
