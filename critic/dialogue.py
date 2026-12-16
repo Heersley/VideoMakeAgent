@@ -22,6 +22,7 @@ from critic.harness import run_turn
 from critic.inference import InferenceModel
 from critic.playback import Playback
 from critic.protocol import DEFAULT_ACTION_BUDGET, DIALOGUE
+from critic.providers import SESSION_HOSTS
 from critic.references import screening_tools
 from critic.screening import Film
 from tools.locate import find, parse, record
@@ -189,7 +190,7 @@ def message_critic(folder, message, *, model=None, limit=DEFAULT_ACTION_BUDGET, 
         if cached:
             _verified_review(db)
             return cached
-    if model is None and os.getenv("VMA_CRITIC_BACKEND", "").strip() == "codex_isolated":
+    if model is None and os.getenv("VMA_CRITIC_BACKEND", "").strip() in SESSION_HOSTS:
         from critic.worker import exchange
 
         return exchange(folder, message, limit, request_id)

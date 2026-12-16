@@ -1,218 +1,405 @@
-"""Claude Code as an isolated Critic host, driven through a recorded fake CLI."""
+"""Claude Code as an isolated Critic host, driven through a persistent fake CLI process."""
 
-import base64
 import importlib.util
 import json
 import os
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import patch
 
 HAS_CHAIN = importlib.util.find_spec("langchain") is not None
 if HAS_CHAIN:
     from PIL import ImageFont
 
     from critic import claude_isolated as cc
+    from critic import worker
     from critic.codex_isolated import REPO, IsolationViolation
-    from critic.dialogue import message_critic, read_review
+    from critic.dialogue import _exchange, history, read_review
+    from critic.evidence import evidence_id
     from critic.harness import ROLE
-    from critic.inference import Request
+    from critic.inference import InferenceModel, Request
     from critic.playback import Playback
     from critic.providers import capabilities, settings
     from experiments.critic_005.run import render
     from experiments.critic_007.audit import audit
     from experiments.critic_007.run import screen
 
-EXE = "claude.exe"
-REAL_POPEN = subprocess.Popen
+    REAL_SETTINGS = cc.settings
+
+# Speaks the stream-json protocol observed from Claude Code 2.1.348, one session per process.
+FAKE = r'''
+import json, os, sys, time, uuid
+from pathlib import Path
+
+state = Path(os.environ["FAKE_CLAUDE_DIR"])
+session = str(uuid.uuid4())
 
 
-def init(**changes):
-    event = {
-        "type": "system",
-        "subtype": "init",
-        "cwd": None,
-        "session_id": "session",
-        "tools": [],
-        "mcp_servers": [],
-        "model": "claude-opus-5-5",
-        "permissionMode": "default",
-        "slash_commands": [],
-        "apiKeySource": "none",
-        "claude_code_version": "2.1.348",
-        "skills": [],
-        "agents": ["general-purpose"],
-        "plugins": [{"name": "cc-plugin-sec-default", "path": "builtin"}],
-        "additional_directories": [],
-    }
-    return {**event, **changes}
+def record(**entry):
+    with (state / "log.jsonl").open("a", encoding="utf-8") as log:
+        entry = {"pid": os.getpid(), "session": session, **entry}
+        log.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
-def reply(text, *, blocks=None, result=None):
-    content = blocks or [{"type": "thinking", "thinking": ""}, {"type": "text", "text": text}]
-    return [
-        {"type": "system", "subtype": "thinking_tokens", "estimated_tokens": 1},
-        {
-            "type": "assistant",
-            "parent_tool_use_id": None,
-            "message": {"role": "assistant", "content": content},
-        },
-        {"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"}},
-        {
-            "type": "result",
-            "subtype": "success",
-            "is_error": False,
-            "num_turns": 1,
-            "permission_denials": [],
-            "result": text if result is None else result,
-            "usage": {"input_tokens": 3, "output_tokens": 2},
-            "total_cost_usd": 0.01,
-        },
-    ]
+def emit(event):
+    sys.stdout.write(json.dumps(event, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+
+def answer():
+    path = state / "answers.json"
+    queue = json.loads(path.read_text(encoding="utf-8"))
+    item = queue.pop(0)
+    path.write_text(json.dumps(queue, ensure_ascii=False), encoding="utf-8")
+    return item
+
+
+record(
+    kind="start",
+    argv=sys.argv[1:],
+    cwd=os.getcwd(),
+    env=sorted(k for k in os.environ if k.startswith(("ANTHROPIC", "CLAUDE", "VMA_", "DISABLE_"))),
+    compaction=[os.environ.get("DISABLE_COMPACT"), os.environ.get("DISABLE_AUTO_COMPACT")],
+)
+init = {
+    "type": "system", "subtype": "init", "cwd": os.getcwd(), "session_id": session,
+    "tools": [], "mcp_servers": [], "model": "claude-opus-5-5", "permissionMode": "default",
+    "slash_commands": [], "apiKeySource": "none", "claude_code_version": "2.1.348",
+    "skills": [], "plugins": [{"name": "cc-plugin-sec-default", "path": "builtin"}],
+    "additional_directories": [],
+}
+turns = 0
+for line in sys.stdin:
+    message = json.loads(line)
+    record(kind="message", message=message)
+    item = answer()
+    if "exit" in item:
+        sys.exit(item["exit"])
+    time.sleep(item.get("sleep", 0))
+    if not turns and not item.get("no_init"):
+        emit({**init, **item.get("init", {})})
+    turns += 1
+    if "raw" in item:
+        sys.stdout.write(item["raw"] + "\n")
+        sys.stdout.flush()
+        continue
+    if "events" in item:
+        for event in item["events"]:
+            emit({"session_id": session, **event})
+        continue
+    text = item["text"]
+    ident = "msg_" + uuid.uuid4().hex
+    emit({"type": "system", "subtype": "thinking_tokens", "estimated_tokens": 1,
+          "session_id": session})
+    for block in ({"type": "thinking", "thinking": ""}, {"type": "text", "text": text}):
+        emit({"type": "assistant", "parent_tool_use_id": None, "session_id": session,
+              "message": {"id": ident, "model": "claude-opus-5-5", "role": "assistant",
+                          "content": [block]}})
+    emit({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"},
+          "session_id": session})
+    emit({"type": "result", "subtype": "success", "is_error": False, "num_turns": turns,
+          "permission_denials": [], "result": item.get("result", text), "session_id": session,
+          "usage": {"input_tokens": 3, "output_tokens": 2}, "total_cost_usd": 0.01})
+    for event in item.get("after", []):
+        emit({"session_id": session, **event})
+'''
+
+
+def act(action, **args):
+    return {"text": json.dumps({"action": action, "args": args}, ensure_ascii=False)}
+
+
+def say(message):
+    return act("message_director", message=message)
+
+
+def final(text):
+    return {"text": json.dumps({"final": text}, ensure_ascii=False)}
+
+
+def images(entry):
+    blocks = entry["message"]["message"]["content"]
+    return [b["source"]["data"] for b in blocks if b["type"] == "image"]
+
+
+def texts(entry):
+    blocks = entry["message"]["message"]["content"]
+    return "".join(b["text"] for b in blocks if b["type"] == "text")
+
+
+def records(root):
+    return sorted(
+        (json.loads(p.read_bytes()) for p in root.glob("calls/*/response/run.json")),
+        key=lambda row: row["started"],
+    )
 
 
 @unittest.skipUnless(HAS_CHAIN, "requires LangChain")
-class ClaudeHostTest(unittest.TestCase):
+class ClaudeSessionTest(unittest.TestCase):
     def setUp(self):
         Path(".local").mkdir(exist_ok=True)
-        tmp = tempfile.TemporaryDirectory(dir=".local")
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        self.video = self.root / "media/clip.mp4"
+        self.batch = Path(self.enterContext(tempfile.TemporaryDirectory(dir=".local"))).resolve()
+        self.video = self.batch / "media/clip.mp4"
         self.drawn = self.video.with_name("drawn.json")
         render(self.video.parent, False, ImageFont.load_default(size=32))
+        self.state = self.batch / "fake"
+        self.state.mkdir()
+        script = self.state / "claude.py"
+        script.write_text(FAKE, encoding="utf-8")
+        self.command = (sys.executable, str(script))
+        (self.state / "answers.json").write_text("[]", encoding="utf-8")
         self.enterContext(
             patch.dict(
                 os.environ,
                 VMA_CRITIC_BACKEND="claude_isolated",
                 VMA_CRITIC_CLAUDE_MODEL="opus",
+                VMA_CRITIC_AUDIO="auto",
+                VMA_CRITIC_VIDEO="auto",
+                FAKE_CLAUDE_DIR=str(self.state),
                 ANTHROPIC_API_KEY="private",
                 CLAUDECODE="1",
                 CLAUDE_CODE_SESSION_ID="private",
-                VMA_CRITIC_API_KEY="private",
             )
         )
-        self.enterContext(patch("shutil.which", return_value=EXE))
+        self.enterContext(patch.object(cc, "settings", lambda: (self.command, "opus")))
         self.enterContext(patch("httpx.Client", side_effect=AssertionError("API fallback")))
-        self.enterContext(patch("subprocess.Popen", side_effect=self.spawn))
-        self.answers, self.calls, self.roots = [], [], []
-        self.exit_code = 0
-        self.count = 0
 
-    def respond(self, text=None, events=None, **answer):
-        self.answers.append(events or reply(text if text is not None else json.dumps(answer)))
+    def answers(self, *items):
+        path = self.state / "answers.json"
+        queue = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text(json.dumps([*queue, *items], ensure_ascii=False), encoding="utf-8")
 
-    def spawn(self, cmd, **kwargs):
-        if cmd[0] != str(Path(EXE).absolute()):
-            return REAL_POPEN(cmd, **kwargs)
-        cwd, env = Path(kwargs["cwd"]), kwargs["env"]
-        self.roots.append(cwd.parent)
-        self.assertFalse(cwd.resolve().is_relative_to(REPO))
-        self.assertEqual(list(cwd.iterdir()), [])
-        self.assertFalse(kwargs["shell"])
+    def log(self, kind):
+        path = self.state / "log.jsonl"
+        if not path.exists():
+            return []
+        rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        return [row for row in rows if row["kind"] == kind]
+
+    def test_review_keeps_one_session_and_appends_new_evidence(self):
+        self.answers(
+            act("inspect_frame", film="A", second=1),
+            act("inspect_frame", film="A", second=2),
+            final("独立结论"),
+        )
+        screen(self.batch, self.video, self.drawn)
+        (start,), sent = self.log("start"), self.log("message")
+        self.assertEqual({entry["pid"] for entry in sent}, {start["pid"]})
+        self.assertEqual([len(images(entry)) for entry in sent], [0, 1, 1])
+        self.assertNotEqual(images(sent[1]), images(sent[2]))
+        self.assertIn("作品编号 A", texts(sent[0]))
+        self.assertNotIn("作品编号 A", texts(sent[1]) + texts(sent[2]))
         for flag in cc.FLAGS:
-            self.assertIn(flag, cmd)
-        self.assertEqual(cmd[cmd.index("--tools") + 1], "")
-        self.assertEqual(cmd[cmd.index("--model") + 1], "opus")
-        self.assertNotIn("private", env.values())
-        self.assertFalse(any(k.startswith(("ANTHROPIC_", "CLAUDECODE", "VMA_")) for k in env))
-        system = Path(cmd[cmd.index("--system-prompt-file") + 1]).read_text(encoding="utf-8")
-        (line,) = kwargs["stdin"].read().decode("utf-8").splitlines()
-        message = json.loads(line)
-        self.assertEqual(message["type"], "user")
-        self.calls.append({"system": system, "content": message["message"]["content"]})
-        events = self.answers.pop(0)
-        proc = MagicMock()
-        proc.__enter__.return_value = proc
-        proc.wait.return_value = self.exit_code
-        proc.poll.return_value = None
-        proc.stdout = [
-            e if isinstance(e, bytes) else (json.dumps(e) + "\n").encode()
-            for e in [self.expand(e, cwd) for e in events]
-        ]
-        return proc
+            self.assertIn(flag, start["argv"])
+        self.assertEqual(start["argv"][start["argv"].index("--model") + 1], "opus")
+        prompt = start["argv"][start["argv"].index("--system-prompt-file") + 1]
+        self.assertFalse(Path(prompt).exists())
+        self.assertEqual(start["compaction"], ["1", "1"])
+        kept = ("DISABLE_", "CLAUDE_CONFIG")
+        self.assertFalse([k for k in start["env"] if not k.startswith(kept)])
+        self.assertFalse(Path(start["cwd"]).resolve().is_relative_to(REPO))
+        self.assertFalse(Path(start["cwd"]).exists())
+        rows = records(self.batch / "trial")
+        self.assertEqual(rows[0]["start"], 0)
+        self.assertTrue(0 < rows[1]["start"] < rows[2]["start"])
+        self.assertEqual([r["images_sent"] for r in rows], [0, 1, 1])
+        self.assertEqual(len({r["session_id"] for r in rows}), 1)
+        self.assertEqual({r["generation"] for r in rows}, {1})
+        audit(self.batch / "trial", self.video, self.drawn)
 
-    @staticmethod
-    def expand(event, cwd):
-        if event == "init":
-            return init(cwd=str(cwd))
-        if isinstance(event, tuple):
-            return init(**{"cwd": str(cwd), **event[1]})
-        return event
+    def test_fold_rebuilds_without_the_original_and_restore_appends(self):
+        keys = [SimpleNamespace(hex=f"{i:032x}") for i in range(4)]
+        key = evidence_id({"id": keys[0].hex})
+        self.answers(
+            act("inspect_frame", film="A", second=1),
+            act("manage_context", operation="collapse", evidence=key, summary="标题帧已看完"),
+            act("manage_context", operation="restore", evidence=key),
+            final("ok"),
+        )
+        with patch("critic.protocol.uuid4", side_effect=keys):
+            screen(self.batch, self.video, self.drawn)
+        starts, sent = self.log("start"), self.log("message")
+        self.assertEqual(len(starts), 2)
+        self.assertEqual([e["pid"] for e in sent], [starts[0]["pid"]] * 2 + [starts[1]["pid"]] * 2)
+        (original,) = images(sent[1])
+        self.assertEqual(images(sent[2]), [])
+        self.assertNotIn(original, json.dumps(sent[2]))
+        self.assertIn("标题帧已看完", texts(sent[2]))
+        self.assertIn(key, texts(sent[2]))
+        self.assertEqual(images(sent[3]), [original])
+        rows = records(self.batch / "trial")
+        self.assertEqual([r["start"] == 0 for r in rows], [True, False, True, False])
+        self.assertEqual([r["images_sent"] for r in rows], [0, 1, 0, 1])
+        self.assertEqual(len({r["session_id"] for r in rows}), 2)
+        audit(self.batch / "trial", self.video, self.drawn)
 
-    def tearDown(self):
-        self.assertTrue(all(not root.exists() for root in self.roots))
+    def test_uncommitted_turn_never_reaches_the_next_session(self):
+        self.answers(final("sealed"))
+        screen(self.batch, self.video, self.drawn)
+        review = self.log("start")[0]["pid"]
+        folder = self.batch / "discussion"
+        self.answers(say("回复一"), {"text": "not json"}, say("回复三"))
+        model = InferenceModel(work=folder / "calls", discussion=True)
+        with model.session():
+            self.assertEqual(_exchange(folder, "问题一", 10, "a", model)["critic"], "回复一")
+            with self.assertRaises(ValueError):
+                _exchange(folder, "未提交的问题", 10, "b", model)
+            self.assertEqual(_exchange(folder, "问题三", 10, "c", model)["critic"], "回复三")
+        one, two, three = self.log("message")[1:]
+        self.assertNotEqual(one["pid"], review)
+        self.assertEqual(one["pid"], two["pid"])
+        self.assertNotIn("问题一", texts(two))
+        self.assertNotEqual(three["pid"], two["pid"])
+        self.assertIn("回复一", texts(three))
+        self.assertNotIn("未提交的问题", texts(three))
+        self.assertEqual([turn["director"] for turn in history(folder)], ["问题一", "问题三"])
 
-    def test_review_discussion_and_offline_audit(self):
-        self.respond(events=["init", *reply('{"action":"inspect_frame","args":{"film":"A","second":1}}')])
-        self.respond(events=["init", *reply('```json\n{"final":"独立结论"}\n```')])
-        screen(self.root, self.video, self.drawn)
-        trial = self.root / "trial"
-        self.assertTrue(self.calls[0]["system"].startswith(ROLE))
-        self.assertTrue(all(b["type"] == "text" for b in self.calls[0]["content"]))
-        images = [b for b in self.calls[1]["content"] if b["type"] == "image"]
-        self.assertEqual(len(images), 1)
-        self.assertEqual(images[0]["source"]["media_type"], "image/jpeg")
-        self.assertTrue(base64.b64decode(images[0]["source"]["data"]).startswith(b"\xff\xd8"))
-        self.assertEqual((trial / "raw.md").read_text(encoding="utf-8"), "独立结论")
-        runs = [json.loads(p.read_bytes()) for p in trial.glob("calls/*/response/run.json")]
-        self.assertEqual({r["transport"] for r in runs}, {"claude_code"})
-        self.assertEqual(sorted(r["fenced"] for r in runs), [False, True])
-        audit(trial, self.video, self.drawn)
-        folder = self.root / "discussion"
-        self.assertEqual(read_review(folder), "独立结论")
-        self.respond(events=["init", *reply('{"final":"可以缩短开场"}')])
-        self.assertEqual(message_critic(folder, "开场是否太长")["critic"], "可以缩短开场")
-        log = next(trial.glob("calls/*/response/events.jsonl"))
-        edited = log.read_bytes().replace(b"claude-opus-5-5", b"claude-opus-5-4")
-        log.write_bytes(edited)
-        with self.assertRaises((AssertionError, IsolationViolation)):
-            audit(trial, self.video, self.drawn)
+    def test_discussion_session_survives_commands_until_failure_idle_or_change(self):
+        self.answers(final("sealed"))
+        screen(self.batch, self.video, self.drawn)
+        review = self.log("start")[0]["pid"]
+        folder = self.batch / "discussion"
+        self.answers(
+            say("回复一"), {"text": '{"pass":true}'}, {"exit": 1}, say("回复四"),
+            say("回复五"), say("回复六"),
+        )
+        patched = f"claude_isolated.settings = lambda: ({self.command!r}, 'opus')"
+        boot = (
+            "import os, sys; from pathlib import Path; "
+            f"os.environ['FAKE_CLAUDE_DIR'] = {str(self.state)!r}; "
+            f"from critic import claude_isolated; {patched}; "
+            "from critic.worker import serve; serve(Path(sys.argv[1]), sys.argv[2])"
+        )
+        script = (
+            f"import sys, runpy\nfrom critic import claude_isolated, worker\n{patched}\n"
+            "worker._command = lambda folder, gen: "
+            f"[sys.executable, '-c', {boot!r}, str(folder), gen]\n"
+            "runpy.run_module('critic.dialogue', run_name='__main__')"
+        )
 
-    def one(self, events, *, exit_code=0):
-        self.exit_code = exit_code
-        self.answers.append(events)
-        self.count += 1
-        folder = self.root / f"call-{self.count}"
+        def send(text, key, fail=False, **env):
+            p = subprocess.run(
+                [sys.executable, "-c", script, str(folder), "--message-critic", text,
+                 "--request-id", key],
+                env=dict(os.environ, VMA_CRITIC_IDLE_SECONDS="4", PYTHONUTF8="1", **env),
+                capture_output=True, check=False, encoding="utf8", timeout=60,
+            )
+            if fail:
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIn("turn aborted", p.stderr)
+                return None
+            self.assertEqual(p.returncode, 0, p.stderr)
+            return json.loads(p.stdout)
+
+        def wait_for_exit():
+            end = time.monotonic() + 30
+            while worker.active(folder) and time.monotonic() < end:
+                time.sleep(0.1)
+            self.assertFalse(worker.active(folder))
+
+        self.addCleanup(wait_for_exit)
+        self.assertEqual(send("问题一", "a")["critic"], "回复一")
+        self.assertEqual(send("问题二", "b")["kind"], "pass")
+        self.assertEqual(send("问题二", "b")["id"], 2)
+        send("中断的问题", "c", fail=True)
+        self.assertEqual(send("问题四", "d")["critic"], "回复四")
+        wait_for_exit()
+        self.assertEqual(send("闲置之后", "e")["critic"], "回复五")
+        changed = send("换了配置", "f", VMA_CRITIC_CLAUDE_MODEL="sonnet")
+        self.assertEqual(changed["critic"], "回复六")
+        sent = self.log("message")[1:]
+        pids = [entry["pid"] for entry in sent]
+        self.assertNotIn(review, pids)
+        self.assertEqual(pids[0], pids[1])
+        self.assertNotIn("问题一", texts(sent[1]))
+        self.assertEqual(pids[1], pids[2])
+        self.assertEqual(len(set(pids[3:])), 3)
+        self.assertNotIn(pids[0], pids[3:])
+        self.assertIn("问题二", texts(sent[3]))
+        self.assertNotIn("中断的问题", texts(sent[3]))
+        self.assertEqual(
+            [turn["director"] for turn in history(folder)],
+            ["问题一", "问题二", "问题四", "闲置之后", "换了配置"],
+        )
+        self.assertEqual(read_review(folder), "sealed")
+
+    def one(self, item):
+        self.answers(item)
+        folder = self.root / str(len(list(self.root.iterdir())))
         folder.mkdir()
         request = Request("role", [{"role": "human", "content": ["hi"], "calls": []}], [], [], 0)
-        command = (str(Path(EXE).absolute()),)
-        return cc.ClaudeCode(command, "opus").complete(request, {}, folder)
+        session = cc.ClaudeCode(self.command, "opus")
+        try:
+            answer = session.complete(request, {}, folder)
+        except Exception:
+            # A failed turn discards the whole session and its temporary directory.
+            self.assertIsNone(session.process)
+            raise
+        else:
+            self.assertIsNotNone(session.process)
+            session.discard()
+            return answer
+        finally:
+            self.assertFalse(Path(self.log("start")[-1]["cwd"]).exists())
 
-    def test_violations_fail_closed(self):
+    def test_violations_fail_closed_and_discard_the_session(self):
+        self.root = self.batch / "calls"
+        self.root.mkdir()
         tool = {"type": "tool_use", "id": "t", "name": "Read", "input": {}}
+
+        def message(*blocks, ident="m1"):
+            return {"type": "assistant", "parent_tool_use_id": None,
+                    "message": {"id": ident, "model": "claude-opus-5-5", "role": "assistant",
+                                "content": list(blocks)}}
+
+        done = {"type": "result", "subtype": "success", "is_error": False, "num_turns": 1,
+                "permission_denials": [], "result": "{}"}
+        text = {"type": "text", "text": "{}"}
         cases = [
-            ([("init", {"tools": ["Read"]}), *reply("{}")], "tools"),
-            ([("init", {"mcp_servers": [{"name": "x"}]}), *reply("{}")], "servers"),
-            ([("init", {"skills": ["x"]}), *reply("{}")], "skills"),
-            ([("init", {"apiKeySource": "ANTHROPIC_API_KEY"}), *reply("{}")], "login"),
-            ([("init", {"plugins": [{"name": "x", "path": "/home/me/x"}]}), *reply("{}")], "plugin"),
-            ([("init", {"model": "claude-sonnet-5-5"}), *reply("{}")], "another model"),
-            ([("init", {"cwd": "/elsewhere"}), *reply("{}")], "outside"),
-            (["init", *reply("{}", blocks=[tool])], "native tool"),
-            (["init", {"type": "user", "message": {}}, *reply("{}")], "Unexpected"),
-            (["init", *reply("{}"), {"type": "assistant", "message": {}}], "after the final"),
-            (["init", *reply("{}")[:-1]], "Incomplete"),
-            (["init", *reply("{}", result="{ }")], "differs"),
-            (["init", b"not json\n"], "Malformed"),
-            (reply("{}"), "Missing"),
+            ({"init": {"tools": ["Read"]}, "text": "{}"}, "tools"),
+            ({"init": {"mcp_servers": [{"name": "x"}]}, "text": "{}"}, "servers"),
+            ({"init": {"skills": ["x"]}, "text": "{}"}, "skills"),
+            ({"init": {"apiKeySource": "ANTHROPIC_API_KEY"}, "text": "{}"}, "login"),
+            ({"init": {"plugins": [{"name": "x", "path": "/home/me/x"}]}, "text": "{}"}, "plugin"),
+            ({"init": {"model": "claude-sonnet-5-5"}, "text": "{}"}, "another model"),
+            ({"init": {"cwd": "/elsewhere"}, "text": "{}"}, "outside"),
+            ({"no_init": True, "text": "{}"}, "Missing"),
+            ({"events": [message(tool), done]}, "native tool"),
+            ({"events": [{"type": "system", "subtype": "compact_boundary"}, done]}, "Unexpected"),
+            ({"events": [{"type": "user", "message": {}}, done]}, "Unexpected"),
+            ({"events": [message(text), message(text, ident="m2"), done]}, "more than one"),
+            ({"events": [{**message(text), "session_id": "other"}, done]}, "another session"),
+            ({"text": "{}", "result": "{ }"}, "differs"),
+            ({"raw": "not json"}, "Malformed"),
         ]
-        for events, message in cases:
-            with self.subTest(message=message), self.assertRaisesRegex(IsolationViolation, message):
-                self.one(events)
-        failed = {**reply("{}")[-1], "subtype": "error_during_execution", "is_error": True}
+        for item, reason in cases:
+            with self.subTest(reason=reason), self.assertRaisesRegex(IsolationViolation, reason):
+                self.one(item)
+        failed = {**done, "subtype": "error_during_execution", "is_error": True}
         with self.assertRaisesRegex(RuntimeError, "login, quota"):
-            self.one(["init", failed])
-        with self.assertRaisesRegex(RuntimeError, "no events"):
-            self.one([])
-        with self.assertRaisesRegex(RuntimeError, "failed"):
-            self.one(["init", *reply("{}")], exit_code=1)
-        self.assertEqual(self.one(["init", *reply("```\n{}\n```")]), "{}")
+            self.one({"events": [failed]})
+        with self.assertRaisesRegex(RuntimeError, "exited"):
+            self.one({"exit": 1})
+        with patch.object(cc, "TURN_SECONDS", 1), self.assertRaisesRegex(RuntimeError, "in time"):
+            self.one({"sleep": 3, "text": "{}"})
+        self.assertEqual(self.one({"text": "```json\n{}\n```"}), "{}")
+
+    def test_output_between_turns_stops_the_review(self):
+        stray = {"type": "assistant", "parent_tool_use_id": None,
+                 "message": {"id": "late", "model": "claude-opus-5-5", "role": "assistant",
+                             "content": [{"type": "text", "text": "late"}]}}
+        self.answers({**act("inspect_frame", film="A", second=1), "after": [stray]}, final("x"))
+        with self.assertRaisesRegex(IsolationViolation, "between turns"):
+            screen(self.batch, self.video, self.drawn)
+        self.assertFalse((self.batch / "discussion").exists())
 
     def test_images_only_and_explicit_selection(self):
-        session = cc.ClaudeCode((EXE,), None)
+        session = cc.ClaudeCode(self.command, None)
         self.assertEqual(capabilities(session), Playback(False, False))
         with patch.dict(os.environ, VMA_CRITIC_AUDIO="1"), self.assertRaisesRegex(
             ValueError, "does not support audio"
@@ -220,12 +407,16 @@ class ClaudeHostTest(unittest.TestCase):
             capabilities(session)
         with self.assertRaises(ValueError):
             cc._block({"type": "input_audio", "input_audio": {}})
-        self.assertEqual(settings(), ("claude_isolated", ((str(Path(EXE).absolute()),), "opus")))
-        with patch("shutil.which", return_value=None), self.assertRaisesRegex(
-            RuntimeError, "Claude Code CLI"
-        ):
-            settings()
+        exe = "claude.exe"
+        with patch.object(cc, "settings", REAL_SETTINGS), patch("shutil.which", return_value=exe):
+            expected = ("claude_isolated", ((str(Path(exe).absolute()),), "opus"))
+            self.assertEqual(settings(), expected)
+            with patch("shutil.which", return_value=None), self.assertRaisesRegex(
+                RuntimeError, "Claude Code CLI"
+            ):
+                settings()
         with patch.dict(os.environ, VMA_CRITIC_BACKEND="antigravity_isolated"):
             with self.assertRaisesRegex(RuntimeError, "reserved"):
                 settings()
-        self.assertEqual(self.calls, [])
+        self.assertTrue(ROLE)
+        self.assertEqual(self.log("start"), [])

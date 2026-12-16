@@ -83,8 +83,11 @@ class Request:
             else:
                 raise ValueError("Unknown playback transport")
 
-    def content(self, transport="langchain"):
+    def content(self, transport="langchain", start=0, image_start=0):
+        """Visible rows from `start`, attachments first seen after `image_start`, then the state."""
         if not self.store:
+            if start or image_start:
+                raise ValueError("Only evidence-backed requests can be continued")
             return [
                 {"type": "text", "text": self.packet()},
                 *({"type": "image_url", "image_url": {"url": v}} for v in self.urls()),
@@ -92,9 +95,9 @@ class Request:
         # Keep text and JPEGs adjacent and append-only. Changing the remaining
         # budget must not invalidate a prefix containing earlier observations.
         blocks = []
-        images = iter(self.urls())
-        media = iter(self.media_blocks(transport))
-        for entry in self.history:
+        images = iter(self.urls(image_start))
+        media = iter(self.media_blocks(transport, self.media_start(start)))
+        for entry in self.history[start:]:
             blocks.append({"type": "text", "text": encode(entry)})
             for _ in entry.get("image_positions", []):
                 blocks.append({"type": "image_url", "image_url": {"url": next(images)}})

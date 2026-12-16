@@ -38,6 +38,10 @@ def capabilities(session):
     return Playback(_enabled("AUDIO", audio), _enabled("VIDEO", video))
 
 
+# Subscription hosts that own a live process. A worker keeps one per discussion.
+SESSION_HOSTS = ("codex_isolated", "claude_isolated")
+
+
 def settings():
     backend = os.getenv("VMA_CRITIC_BACKEND", "").strip()
     hosts = {
@@ -160,7 +164,8 @@ def open_provider(model=None):
         with AppServer(*config) as server:
             yield server
     elif backend == "claude_isolated":
-        yield claude_isolated.ClaudeCode(*config)
+        with claude_isolated.ClaudeCode(*config) as session:
+            yield session
     elif backend == "langchain":
         provider, name = config
         chat = init_chat_model(name, model_provider=provider, max_retries=0)

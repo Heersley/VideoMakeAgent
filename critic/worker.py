@@ -1,4 +1,6 @@
-"""A per-discussion Codex owner. Only local SQLite IPC, no listener or credential in commands."""
+"""A per-discussion owner of a subscription host's live session. Local SQLite IPC only, no
+listener or credential in commands. The host itself (Codex App Server or Claude Code) is chosen
+by VMA_CRITIC_BACKEND and opened through the providers module."""
 
 import hashlib
 import json
@@ -12,7 +14,8 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from uuid import uuid4
 
-from critic.codex_isolated import REPO, settings
+from critic.codex_isolated import REPO
+from critic.providers import settings
 
 IDLE = 180
 POLL = 0.10
@@ -37,17 +40,25 @@ def active(folder):
         return not vacant
 
 
+def _describe(value):
+    if isinstance(value, Path):
+        return [str(value), value.stat().st_mtime_ns]
+    if isinstance(value, (list, tuple)):
+        return [_describe(item) for item in value]
+    return value
+
+
 def signature():
-    exe, auth = settings()
+    backend, config = settings()
     sources = sorted((REPO / "critic").glob("*.py"))
-    # A changed executable, profile, checkout or model must not reuse the previous context.
+    # A changed host, executable, login file, checkout or model must not reuse the context.
     data = [
         sys.executable,
         str(REPO),
-        exe,
-        str(auth),
-        auth.stat().st_mtime_ns,
+        backend,
+        _describe(config),
         os.getenv("VMA_CRITIC_CODEX_MODEL"),
+        os.getenv("VMA_CRITIC_CLAUDE_MODEL"),
         os.getenv("VMA_CRITIC_AUDIO"),
         os.getenv("VMA_CRITIC_VIDEO"),
         os.getenv("VMA_CRITIC_IDLE_SECONDS"),
@@ -91,9 +102,11 @@ def _spawn(folder, generation):
             "HTTPS_PROXY",
             "NO_PROXY",
             "CODEX_HOME",
+            "CLAUDE_CONFIG_DIR",
             "PYTHONPATH",
             "PYTHONUTF8",
             "VMA_CRITIC_CODEX_MODEL",
+            "VMA_CRITIC_CLAUDE_MODEL",
             "VMA_CRITIC_AUDIO",
             "VMA_CRITIC_VIDEO",
             "VMA_CRITIC_IDLE_SECONDS",

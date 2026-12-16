@@ -1,20 +1,32 @@
-"""Claude Code as an isolated Critic host. One official `claude -p` process per inference.
+"""Claude Code as an isolated Critic host over the official bidirectional stream-json protocol.
 
-Safe mode turns off CLAUDE.md, memory, skills, plugins, hooks, MCP servers, custom commands,
-agents and output styles. Restricted mode ignores user, project and local settings files.
-No built-in tool is offered and no session is saved. Each call runs in an empty temporary
-directory outside the repository, with the Critic role as the whole system prompt. The
-local Claude Code login is used as it is, so inference counts against that subscription.
-Claude Code still adds its own environment notes, the date and the account email.
+One `claude -p` process holds one inference session: an independent first review, or one
+discussion that the worker keeps across commands. A normal turn sends only the new rows, the
+attachments first seen in them and the current state. When the live conversation can no longer
+represent the Harness's visible context exactly (system prompt, history prefix, attachment
+prefix, or a turn the Harness did not accept), the process is discarded and a new one is seeded
+with the current visible view. Folded originals are therefore never sent to the new session.
+LangChain keeps the messages, evidence, tools, permissions and context management.
+
+Each process runs in safe mode (no CLAUDE.md, memory, skills, plugins, hooks, MCP servers,
+custom commands, agents or output styles) and restricted mode (no user, project or local
+settings), with no built-in tool, no saved session, compaction disabled, an empty temporary
+directory outside the repository, the Critic role as the whole system prompt and the local
+subscription login. Claude Code still adds its own environment notes, the date and the
+account email.
 """
 
+import hashlib
 import json
 import os
+import queue
 import re
 import shutil
 import subprocess
 import tempfile
 import threading
+import time
+from contextlib import ExitStack
 from pathlib import Path
 
 from critic.codex_isolated import IsolationViolation, _temporary_root, _unique_fields
@@ -37,6 +49,9 @@ FLAGS = (
     "stream-json",
     "--verbose",
 )
+# Compaction would replace evidence with Claude's own summary, outside the Harness.
+NO_COMPACTION = {"DISABLE_COMPACT": "1", "DISABLE_AUTO_COMPACT": "1"}
+TURN_SECONDS = 600
 # Claude often wraps the whole answer in one code fence. Only that exact form is unwrapped,
 # and the original stays in events.jsonl.
 FENCE = re.compile(r"```(?:json)?\n(.*)\n```", re.DOTALL)
@@ -46,6 +61,10 @@ IMAGE = re.compile(r"data:(image/(?:jpeg|png));base64,([A-Za-z0-9+/=]+)")
 def require(condition, message="Unexpected Claude Code event or native tool"):
     if not condition:
         raise IsolationViolation(message)
+
+
+def digest(data):
+    return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
 def settings():
@@ -66,7 +85,7 @@ def _environment(root):
     }
     for name in ("TMPDIR", "TEMP", "TMP"):
         env[name] = str(root)
-    return env
+    return {**env, **NO_COMPACTION}
 
 
 def _block(block):
@@ -79,23 +98,45 @@ def _block(block):
     return {"type": "image", "source": {"type": "base64", "media_type": media, "data": data}}
 
 
-class Stream:
-    """Accept init, assistant text, quiet status events and one successful result, in order."""
+def turn_input(request, start, image_start):
+    """One user message: rows from `start`, attachments first seen in them, current state."""
+    content = [_block(b) for b in request.content(TRANSPORT, start, image_start)]
+    return {
+        "type": "user",
+        "message": {"role": "user", "content": content},
+        "parent_tool_use_id": None,
+    }
 
-    def __init__(self, cwd=None, requested=None):
+
+class Stream:
+    """One turn: an optional init, one assistant message, quiet status events, one result."""
+
+    def __init__(self, cwd=None, requested=None, init=None):
         self.cwd, self.requested = cwd, requested
-        self.init = self.result = self.rate_limit = None
+        self.init, self.session = init, init and init.get("session_id")
+        self.result = self.rate_limit = self.message = self.model = None
         self.texts = []
 
     def feed(self, event):
         require(isinstance(event, dict), "Invalid Claude Code event")
         require(self.result is None, "Claude Code event after the final result")
         kind, subtype = event.get("type"), event.get("subtype")
-        if self.init is None:
-            require(kind == "system" and subtype == "init", "Missing Claude Code init event")
+        if kind == "system" and subtype == "init":
+            # The first turn must announce the session. A repeat must describe the same one.
+            require(self.message is None, "Late Claude Code init event")
             self._check_init(event)
-            self.init = event
-        elif kind == "assistant":
+            if self.init is not None:
+                require(
+                    event.get("session_id") == self.session, "Claude Code changed its session"
+                )
+            self.init, self.session = event, event.get("session_id")
+            return
+        require(self.init is not None, "Missing Claude Code init event")
+        require(
+            event.get("session_id", self.session) == self.session,
+            "Claude Code event from another session",
+        )
+        if kind == "assistant":
             message = event.get("message")
             require(
                 event.get("parent_tool_use_id") is None
@@ -104,6 +145,13 @@ class Stream:
                 and isinstance(message.get("content"), list),
                 "Unexpected Claude Code message",
             )
+            # Several events may stream one message. A second message means a hidden loop.
+            ident = message.get("id")
+            require(self.message in (None, ident), "Claude Code sent more than one message")
+            self.message = ident
+            model = message.get("model")
+            require(self.model in (None, model), "Claude Code changed its model")
+            self.model = model
             for block in message["content"]:
                 kind = block.get("type") if isinstance(block, dict) else None
                 require(
@@ -124,13 +172,12 @@ class Stream:
                     "Claude Code inference failed. Check its login, quota and connectivity"
                 )
             require(
-                event.get("num_turns") == 1
-                and event.get("permission_denials") == []
-                and isinstance(event.get("result"), str),
+                event.get("permission_denials") == [] and isinstance(event.get("result"), str),
                 "Unexpected Claude Code result",
             )
             self.result = event
         else:
+            # Includes compaction boundaries and any notice this version does not know.
             raise IsolationViolation("Unexpected Claude Code event")
 
     def _check_init(self, event):
@@ -169,10 +216,14 @@ class Stream:
         require(self.result is not None, "Incomplete Claude Code event stream")
         raw = self.result["result"]
         require("".join(self.texts) == raw, "Claude Code result differs from its message")
+        require(
+            self.model is None or self.model == self.init["model"],
+            "Claude Code answered with another model",
+        )
         fenced = FENCE.fullmatch(raw.strip())
         details = {
             "model": self.init["model"],
-            "session_id": self.init.get("session_id"),
+            "session_id": self.session,
             "cli_version": self.init.get("claude_code_version"),
             "usage": self.result.get("usage"),
             "cost_usd": self.result.get("total_cost_usd"),
@@ -182,85 +233,175 @@ class Stream:
         return (fenced.group(1) if fenced else raw), details
 
 
-def check_log(events, info, raw):
-    """Offline audit of a recorded call."""
-    stream = Stream()
+def check_log(events, info, raw, init=None):
+    """Offline audit of one recorded turn. Returns the session's init event."""
+    stream = Stream(init=init)
     for event in events:
         stream.feed(event)
     answer, details = stream.finish()
     require(answer == raw, "Recorded answer differs from Claude Code output")
+    shared = details.keys() & info.keys()
     require(
-        {key: info.get(key) for key in details} == details,
+        {"model", "session_id", "fenced"} <= shared
+        and all(info[key] == details[key] for key in shared),
         "Recorded call differs from its events",
     )
+    return stream.init
 
 
-def _run(cmd, cwd, env, line, log, stream):
-    with (
-        tempfile.TemporaryFile(dir=env["TMPDIR"]) as source,
-        tempfile.TemporaryFile(dir=env["TMPDIR"]) as errors,
-    ):
-        source.write(line.encode("utf-8") + b"\n")
-        source.seek(0)
-        with subprocess.Popen(
-            cmd,
-            cwd=cwd,
-            env=env,
-            stdin=source,
-            stdout=subprocess.PIPE,
-            stderr=errors,
-            shell=False,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        ) as proc:
-            timer = threading.Timer(600, proc.kill)
-            timer.start()
-            try:
-                for raw in proc.stdout:
-                    try:
-                        event = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_fields)
-                    except ValueError:
-                        raise IsolationViolation("Malformed Claude Code event") from None
-                    log.write(raw if raw.endswith(b"\n") else raw + b"\n")
-                    stream.feed(event)
-                if proc.wait() != 0:
-                    errors.seek(0)
-                    detail = errors.read().decode("utf-8", "replace").strip()[-300:]
-                    raise RuntimeError(f"claude -p failed: {detail or 'no message'}")
-                return stream.finish()
-            finally:
-                timer.cancel()
-                if proc.poll() is None:
-                    proc.kill()
-                proc.wait()
-                timer.join()
+class Process:
+    """One live `claude -p`, its reader thread and its temporary directory."""
+
+    def __init__(self, command, system, model):
+        self.stack = ExitStack()
+        try:
+            root = self.stack.enter_context(_temporary_root())
+            self.cwd = root / "work"
+            self.cwd.mkdir()
+            prompt = root / "system.txt"
+            prompt.write_text(system, encoding="utf-8")
+            cmd = [*command, *FLAGS, "--system-prompt-file", str(prompt)]
+            if model:
+                cmd.extend(["--model", model])
+            self.errors = self.stack.enter_context(tempfile.TemporaryFile(dir=root))
+            self.proc = subprocess.Popen(
+                cmd,
+                cwd=self.cwd,
+                env=_environment(root),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=self.errors,
+                shell=False,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            self.events = queue.Queue()
+            self.reader = threading.Thread(target=self._pump, daemon=True)
+            self.reader.start()
+            self.stack.callback(self._stop)
+        except BaseException:
+            self.stack.close()
+            raise
+        self.init = None
+
+    def _pump(self):
+        for line in self.proc.stdout:
+            self.events.put(line)
+        self.events.put(None)
+
+    def send(self, message):
+        # Nothing may arrive between a result and the next message we send.
+        require(self.init is None or self.events.empty(), "Claude Code spoke between turns")
+        self.proc.stdin.write((json.dumps(message, ensure_ascii=False) + "\n").encode())
+        self.proc.stdin.flush()
+
+    def receive(self, deadline):
+        try:
+            line = self.events.get(timeout=max(0.0, deadline - time.monotonic()))
+        except queue.Empty:
+            raise RuntimeError("Claude Code did not finish the turn in time") from None
+        if line is None:
+            self.errors.seek(0)
+            detail = self.errors.read().decode("utf-8", "replace").strip()[-300:]
+            raise RuntimeError(f"Claude Code exited: {detail or 'no message'}")
+        return line
+
+    def _stop(self):
+        proc = self.proc
+        try:
+            proc.stdin.close()
+            proc.wait(3)
+        except (OSError, subprocess.TimeoutExpired):
+            proc.kill()
+            proc.wait()
+        self.reader.join(5)
+        proc.stdout.close()
+
+    def close(self):
+        self.stack.close()
 
 
 class ClaudeCode:
-    """No state between calls. Each inference sends the full visible history again."""
+    """A replaceable inference session. The Harness decides what the model may see."""
 
     transport = TRANSPORT
 
     def __init__(self, command, model=None):
         self.command, self.requested = tuple(command), model
+        self.process = None
+        self.generation = 0
+        self.system = self.prefix = None
+        self.image_prefix, self.media_prefix = [], []
+        self.pending = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.discard()
+
+    def discard(self):
+        process, self.process = self.process, None
+        self.prefix, self.pending = None, False
+        if process is not None:
+            process.close()
 
     def complete(self, request, info, folder):
-        system, user = request.chat_input(info)
-        content = [_block(block) for block in user["content"]]
-        line = json.dumps(
-            {"type": "user", "message": {"role": "user", "content": content}},
-            ensure_ascii=False,
+        start = len(request.history) - 1
+        if (
+            self.process is None
+            or self.pending
+            or not request.store
+            or self.system != request.system
+            or digest(request.history[:start]) != self.prefix
+            or request.images[: len(self.image_prefix)] != self.image_prefix
+            or request.media[: request.media_start(start)] != self.media_prefix
+        ):
+            # The live conversation no longer matches the visible context. Start over.
+            self.discard()
+            self.process = Process(self.command, request.system, self.requested)
+            self.generation += 1
+            self.system, self.image_prefix, self.media_prefix = request.system, [], []
+            start = 0
+        image_start = len(self.image_prefix)
+        message = turn_input(request, start, image_start)
+        info.update(
+            inspect=[],
+            model=self.requested,
+            generation=self.generation,
+            start=start,
+            image_start=image_start,
+            images_sent=len(request.images) - image_start,
+            input_digest=digest(message),
         )
-        info.update(inspect=[], model=self.requested)
-        with _temporary_root() as root:
-            work = root / "work"
-            work.mkdir()
-            prompt = root / "system.txt"
-            prompt.write_text(system["content"], encoding="utf-8")
-            cmd = [*self.command, *FLAGS, "--system-prompt-file", str(prompt)]
-            if self.requested:
-                cmd.extend(["--model", self.requested])
-            stream = Stream(cwd=work, requested=self.requested)
+        if "active_media" in info:
+            info["media_sent"] = len(request.media) - request.media_start(start)
+        process = self.process
+        self.pending = True
+        try:
+            stream = Stream(cwd=process.cwd, requested=self.requested, init=process.init)
+            process.send(message)
+            deadline = time.monotonic() + TURN_SECONDS
             with (folder / "events.jsonl").open("xb") as log:
-                answer, details = _run(cmd, work, _environment(root), line, log, stream)
+                while stream.result is None:
+                    line = process.receive(deadline)
+                    log.write(line if line.endswith(b"\n") else line + b"\n")
+                    try:
+                        event = json.loads(line.decode("utf-8"), object_pairs_hook=_unique_fields)
+                    except ValueError:
+                        raise IsolationViolation("Malformed Claude Code event") from None
+                    stream.feed(event)
+            answer, details = stream.finish()
+            process.init = stream.init
+        except BaseException:
+            # Never continue a conversation the Harness may not commit.
+            self.discard()
+            raise
         info.update(details)
         return answer
+
+    def accepted(self, request, answer):
+        """The Harness validated this answer. Later turns may continue from here."""
+        self.prefix = digest([*request.history, answer])
+        self.image_prefix = request.images[:]
+        self.media_prefix = request.media[:]
+        self.pending = False

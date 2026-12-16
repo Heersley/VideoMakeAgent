@@ -52,7 +52,7 @@ def replay(trial, result, opening, bound, playback=None):
     assert len(roots) == len(actions) + 1 <= 2 * limit + 1
     provider = None
     previous = None
-    seen_turns, threads = set(), set()
+    seen_turns, threads, inits = set(), set(), {}
     for i, root in enumerate(roots):
         response = root / "response"
         info = read(response / "run.json")
@@ -85,9 +85,14 @@ def replay(trial, result, opening, bound, playback=None):
             assert info["active_media"] == len(request.media)
             assert not playback.video or info["transport"] == "langchain"
         raw = (response / "raw.md").read_bytes().decode()
-        if info["transport"] == "codex_app_server":
-            assert not info["inspect"] and info["turn_id"] not in seen_turns
-            seen_turns.add(info["turn_id"])
+        codex = info["transport"] == "codex_app_server"
+        # Claude Code records from 0.19.0 were stateless and have no start field.
+        continued = codex or (info["transport"] == claude_isolated.TRANSPORT and "start" in info)
+        session = "thread_id" if codex else "session_id"
+        if continued:
+            if codex:
+                assert not info["inspect"] and info["turn_id"] not in seen_turns
+                seen_turns.add(info["turn_id"])
             if (
                 previous is not None
                 and previous[0] == request.history[:-1]
@@ -95,21 +100,28 @@ def replay(trial, result, opening, bound, playback=None):
                 and request.media[: request.media_start(len(request.history) - 1)] == previous[3]
             ):
                 start, offset = len(request.history) - 1, len(previous[1])
-                assert info["thread_id"] == previous[2]
+                assert info[session] == previous[2]
             else:
                 start, offset = 0, 0
-                assert info["thread_id"] not in threads
-                threads.add(info["thread_id"])
+                assert info[session] not in threads
+                threads.add(info[session])
             assert (start, offset) == (info["start"], info["image_start"])
             assert info["images_sent"] == len(request.images) - offset
             if playback is not None:
                 assert info["media_sent"] == len(request.media) - request.media_start(start)
-            sent = app_server.turn_input(request, start, offset)
-            assert app_server.digest(sent) == info["input_digest"]
             events = [
                 decode(line) for line in (response / "events.jsonl").read_bytes().splitlines()
             ]
-            app_server.check_log(events, info, raw)
+            if codex:
+                sent = app_server.turn_input(request, start, offset)
+                assert app_server.digest(sent) == info["input_digest"]
+                app_server.check_log(events, info, raw)
+            else:
+                sent = claude_isolated.turn_input(request, start, offset)
+                assert claude_isolated.digest(sent) == info["input_digest"]
+                inits[info[session]] = claude_isolated.check_log(
+                    events, info, raw, inits.get(info[session])
+                )
         else:
             assert info["images_sent"] == len(request.images)
             if playback is not None:
@@ -148,7 +160,7 @@ def replay(trial, result, opening, bound, playback=None):
         previous = (
             [*request.history, {"role": "ai", "content": [""], "calls": [action], "name": None}],
             request.images,
-            info.get("thread_id"),
+            info.get(session),
             request.media,
         )
     print(
