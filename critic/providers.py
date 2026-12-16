@@ -9,7 +9,7 @@ from langchain.chat_models import init_chat_model
 from langchain_core.globals import get_llm_cache
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from critic import codex_isolated
+from critic import antigravity_isolated, claude_isolated, codex_isolated
 from critic.playback import Playback
 from critic.protocol import unique_fields
 
@@ -28,6 +28,8 @@ def capabilities(session):
     if session.transport == "codex_app_server":
         audio = "audio" in session.input_modalities()
         video = False
+    elif session.transport == claude_isolated.TRANSPORT:
+        audio, video = False, False
     elif session.transport == "langchain":
         profile = session.model.profile or {}
         audio, video = profile.get("audio_inputs"), profile.get("video_inputs")
@@ -38,8 +40,13 @@ def capabilities(session):
 
 def settings():
     backend = os.getenv("VMA_CRITIC_BACKEND", "").strip()
-    if backend == "codex_isolated":
-        return backend, codex_isolated.settings()
+    hosts = {
+        "codex_isolated": codex_isolated,
+        "claude_isolated": claude_isolated,
+        "antigravity_isolated": antigravity_isolated,
+    }
+    if backend in hosts:
+        return backend, hosts[backend].settings()
     model = os.getenv("VMA_CRITIC_MODEL", "").strip()
     if backend == "langchain":
         provider, _, name = model.partition(":")
@@ -47,7 +54,10 @@ def settings():
             raise ValueError("Set VMA_CRITIC_MODEL to provider:model for LangChain")
         return backend, (provider, name)
     if backend != "api":
-        raise RuntimeError("Set VMA_CRITIC_BACKEND explicitly to api, langchain or codex_isolated")
+        raise RuntimeError(
+            "Set VMA_CRITIC_BACKEND explicitly to api, langchain, codex_isolated "
+            "or claude_isolated (antigravity_isolated is reserved)"
+        )
     endpoint = os.getenv("VMA_CRITIC_URL", "").strip()
     if not endpoint or not model:
         raise RuntimeError("Set VMA_CRITIC_URL and VMA_CRITIC_MODEL for direct visual inference")
@@ -149,6 +159,8 @@ def open_provider(model=None):
 
         with AppServer(*config) as server:
             yield server
+    elif backend == "claude_isolated":
+        yield claude_isolated.ClaudeCode(*config)
     elif backend == "langchain":
         provider, name = config
         chat = init_chat_model(name, model_provider=provider, max_retries=0)

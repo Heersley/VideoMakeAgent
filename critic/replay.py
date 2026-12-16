@@ -10,7 +10,7 @@ from langchain_core.messages import (
 from langchain_core.tools import StructuredTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
-from critic import app_server
+from critic import app_server, claude_isolated
 from critic.context import Context, Limits
 from critic.evidence import MediaStore, verify_manifest
 from critic.inference import prepare
@@ -57,7 +57,12 @@ def replay(trial, result, opening, bound, playback=None):
         response = root / "response"
         info = read(response / "run.json")
         assert info["exit_code"] == 0 and info["step"] == i
-        assert info["transport"] in ("codex_app_server", "chat-completions", "langchain")
+        assert info["transport"] in (
+            "codex_app_server",
+            "chat-completions",
+            "langchain",
+            claude_isolated.TRANSPORT,
+        )
         identity = (info["transport"], info["model"], info.get("pid"))
         if provider is None:
             provider = identity
@@ -112,6 +117,11 @@ def replay(trial, result, opening, bound, playback=None):
             rebuilt = {"transport": info["transport"]}
             request.chat_input(rebuilt)
             assert info["input_digest"] == rebuilt["input_digest"]
+            if info["transport"] == claude_isolated.TRANSPORT:
+                events = [
+                    decode(line) for line in (response / "events.jsonl").read_bytes().splitlines()
+                ]
+                claude_isolated.check_log(events, info, raw)
         answer = parse_answer(decode(raw), request.actions)
         request.validate(answer, memory)
         recorded = messages[2 * i + 1]

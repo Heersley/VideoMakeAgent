@@ -35,6 +35,24 @@ codex login status
 - 独立角色通过 baseInstructions 提交。核对线程、轮次、输入回显、最终回答和用量，拒绝未识别事件、宿主动作和审批请求。只记录审计所需的事件字段，附件与回答通过摘要关联。失败不交付。已用 Windows 原生 CLI 0.178.0-alpha.5 验证，版本差异可能导致严格审计停止。
 - 只读执行环境不能证明所有宿主文件不可读。宿主仍可能附加工具定义、技能、权限和运行环境说明。零原生动作事件不能证明不存在宿主影响。未独立核实的样本标为非严格盲评。连续会话也不保证模型服务只收到一次历史图片。
 
+### Claude Code 订阅
+
+使用已登录的本机原生 Claude Code CLI，推理消耗该账号的订阅额度，并与同一账号上的 Director 共用。`VMA_CRITIC_CLAUDE_MODEL` 可选，例如 `opus`，未指定时由 CLI 决定，实际模型记录在每次调用的 `run.json`。
+
+```powershell
+$env:VMA_CRITIC_BACKEND = 'claude_isolated'
+$env:VMA_CRITIC_CLAUDE_MODEL = 'opus'
+```
+
+- [适配器](claude_isolated.py)每次推理启动一次 `claude -p`，在仓库外的临时空目录运行，不保存会话。用 `--safe-mode` 关闭 CLAUDE.md、记忆、技能、插件、钩子、MCP、自定义命令和代理，用 `--restricted` 忽略用户、项目和本地设置，`--tools ""` 不提供任何内置工具。Critic 角色以文件作为完整系统提示。只继承登录，丢弃 API 密钥、提供方切换和上级会话的环境变量。
+- 无状态。每次发送完整的可见历史和 JPEG，与 `api` 相同。启动事件须显示无工具、无 MCP、无技能和命令、只有内置插件、使用订阅登录且在临时目录。回答只接受文字和推理块，拒绝工具调用、未识别事件和非成功结果。整段回答被单层代码块包裹时只去掉这一层，原文保留在 `events.jsonl`，`run.json` 记 `fenced`。离线审计按记录的事件复核每次调用。
+- Claude 只接收图片，不提供听声音和原生视频，带声音证据的旧讨论会在发送前停止。2.1.348 实测中，模型看不到项目指引、记忆、工具或仓库路径，但 Claude Code 仍附带临时目录、系统平台、日期、模型信息和账户邮箱。它们与作品无关，不影响盲评。
+- Windows 需要原生 `claude.exe`。全局权限模式为 bypass 时，适配器显式使用 default，无工具时不影响结果。
+
+### Antigravity（预留）
+
+`antigravity_isolated` 已登记，选择后直接报错。Antigravity CLI 的无界面模式按文档只接受文字输入，也没有关闭内置工具或替换系统提示的开关，因而无法在隔离状态下看片。等它支持图片输入和关闭工具后，按 [claude_isolated.py](claude_isolated.py) 的约定在 [antigravity_isolated.py](antigravity_isolated.py) 补全。需要 Gemini 模型时，可先用 `langchain` 后端和 Gemini API。
+
 ### 其他 LangChain 模型
 
 安装所选提供方的 LangChain 集成包，按该提供方配置授权。以下仅展示选择方式，运行前核对服务、费用和材料权限。
@@ -98,6 +116,7 @@ python -m experiments.critic_007.audit "$batch/trial" cut.mp4 drawn.json
 | 所选后端 | 声音 | 动态画面 |
 |---|---|---|
 | `codex_isolated` | 读取 [App Server](https://learn.chatgpt.com/docs/app-server) 的 `model/list`。所选模型声明支持 `audio` 时可发 WAV | 带时间戳的图像序列 |
+| `claude_isolated` | 不支持，要求声音时报错 | 带时间戳的图像序列 |
 | `langchain` | 按模型 `profile.audio_inputs` 使用标准 [LangChain 内容块](https://docs.langchain.com/oss/python/langchain/messages) | `profile.video_inputs` 为真时使用无声 MP4，其余使用图像序列 |
 | `api` | 默认关闭。确认端点接受 Chat Completions 的 `input_audio` 与 WAV 后可显式启用 | 带时间戳的图像序列 |
 
