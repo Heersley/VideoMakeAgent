@@ -5,12 +5,14 @@ import importlib.util
 import json
 import os
 import re
+import sqlite3
 import tempfile
 import threading
 import tomllib
 import unittest
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from unittest.mock import MagicMock, patch
 
 HAS_CHAIN = importlib.util.find_spec("langchain") is not None
@@ -414,6 +416,41 @@ class InferenceTest(unittest.TestCase):
         self.assertNotIn("interrupted", packet)
         self.assertIn("sealed", packet)
         audit(self.root / "trial", self.video, self.drawn)
+
+    def test_reference_snapshot_stays_bound_in_older_seal(self):
+        self.reference()
+        self.respond(final="sealed")
+        screen(self.root, self.video, self.drawn, references=self.root, work="subject")
+        database = self.root / "discussion" / "dialogue.sqlite"
+        with closing(sqlite3.connect(database)) as db, db:
+            trial, video, drawn, saved = db.execute("SELECT * FROM review").fetchone()
+
+            def windows(text):
+                return str(PureWindowsPath("E:/vma").joinpath(*PurePosixPath(text).parts))
+
+            def key(role):
+                if role == "references_sha256":
+                    return role
+                return windows({"video": video, "drawn": drawn}.get(role, f"{trial}/{role}"))
+
+            older = {key(role): digest for role, digest in json.loads(saved).items()}
+            row = [windows(p) for p in (trial, video, drawn)]
+            db.execute(
+                "UPDATE review SET trial=?,video=?,drawn=?,hashes=?", (*row, json.dumps(older))
+            )
+        self.assertIn("references_sha256", older)
+        self.assertEqual(read_review(database.parent), "sealed")
+        index = self.root / "trial/references/index.json"
+        before = index.read_bytes()
+        index.write_bytes(before + b" ")
+        with self.assertRaisesRegex(ValueError, "changed"):
+            read_review(database.parent)
+        index.write_bytes(before)
+        with closing(sqlite3.connect(database)) as db, db:
+            older["references_sha256"] = "0" * 64
+            db.execute("UPDATE review SET hashes=?", (json.dumps(older),))
+        with self.assertRaises(ValueError):
+            read_review(database.parent)
 
     def test_reference_is_optional_and_constrained(self):
         self.reference()

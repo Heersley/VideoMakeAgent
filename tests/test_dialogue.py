@@ -2,9 +2,12 @@
 
 import importlib.util
 import json
+import shutil
+import sqlite3
 import tempfile
 import unittest
-from pathlib import Path
+from contextlib import closing
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 HAS_CHAIN = importlib.util.find_spec("langchain") is not None
 if HAS_CHAIN:
@@ -40,6 +43,29 @@ if HAS_CHAIN:
 
 def rows(messages):
     return [json.loads(b["text"]) for b in messages[-1].content[:-1] if b["type"] == "text"]
+
+
+def review_row(folder):
+    with closing(sqlite3.connect(folder / "dialogue.sqlite")) as db:
+        return db.execute("SELECT * FROM review").fetchone()
+
+
+def store_review(folder, *row):
+    with closing(sqlite3.connect(folder / "dialogue.sqlite")) as db, db:
+        db.execute("UPDATE review SET trial=?,video=?,drawn=?,hashes=?", row)
+
+
+def as_older_seal(folder, old_root):
+    """Rewrite a seal the way earlier versions stored it on another machine or checkout."""
+    trial, video, drawn, saved = review_row(folder)
+
+    def old(text):
+        return str(old_root.joinpath(*PurePosixPath(text).parts))
+
+    keys = {"video": old(video), "drawn": old(drawn), "references_sha256": "references_sha256"}
+    hashes = {keys.get(r) or old(f"{trial}/{r}"): d for r, d in json.loads(saved).items()}
+    store_review(folder, old(trial), old(video), old(drawn), json.dumps(hashes))
+    return review_row(folder)
 
 
 @unittest.skipUnless(HAS_CHAIN, "requires LangChain")
@@ -134,6 +160,81 @@ class DialogueTest(unittest.TestCase):
         model = Observer(responses=[AIMessage(content='{"final":"ok"}')])
         self.assertEqual(discuss(self.session, "retry", model=model)["id"], 1)
         self.assertNotIn("failed", str(model.seen[0]))
+
+    def test_seal_stores_project_paths_and_material_roles(self):
+        self.first_review()
+        trial, video, drawn, saved = review_row(self.session)
+        root = Path(__file__).resolve().parents[1]
+        self.assertEqual(trial, self.trial.resolve().relative_to(root).as_posix())
+        self.assertEqual(video, self.video.resolve().relative_to(root).as_posix())
+        self.assertEqual(drawn, self.drawn.resolve().relative_to(root).as_posix())
+        self.assertEqual(
+            set(json.loads(saved)),
+            {"messages.json", "raw.md", "result.json", "evidence.json", "video", "drawn"},
+        )
+
+    def test_older_seals_from_windows_linux_and_moved_checkouts(self):
+        self.first_review()
+        for i, old_root in enumerate(
+            [PureWindowsPath("C:/Users/me/vma"), PurePosixPath("/srv/old checkout/vma")]
+        ):
+            with self.subTest(old_root=str(old_root)):
+                folder = self.batch / f"older-{i}"
+                shutil.copytree(self.session, folder)
+                row = as_older_seal(folder, old_root)
+                database = (folder / "dialogue.sqlite").read_bytes()
+                self.assertEqual(read_review(folder), "independent finding")
+                self.assertEqual((folder / "dialogue.sqlite").read_bytes(), database)
+                model = Observer(responses=[AIMessage(content='{"final":"still here"}')])
+                self.assertEqual(discuss(folder, "next", model=model)["critic"], "still here")
+                self.assertEqual(review_row(folder), row)
+                original = self.drawn.read_bytes()
+                self.drawn.write_bytes(original + b" ")
+                with self.assertRaisesRegex(ValueError, "changed"):
+                    read_review(folder)
+                self.drawn.write_bytes(original)
+
+    def test_material_roles_cannot_be_exchanged(self):
+        self.first_review()
+        new_row = review_row(self.session)
+        older = self.batch / "older"
+        shutil.copytree(self.session, older)
+        old_row = as_older_seal(older, PureWindowsPath("D:/Old/vma"))
+        for folder, (trial, video, drawn, saved) in [(self.session, new_row), (older, old_row)]:
+            hashes = json.loads(saved)
+            keys = list(hashes)
+            swapped = dict(hashes, **{keys[1]: hashes[keys[2]], keys[2]: hashes[keys[1]]})
+            unknown = dict(hashes, extra=hashes[keys[0]])
+            missing = {k: v for k, v in hashes.items() if k != keys[3]}
+            cases = [
+                (trial, drawn, video, saved),
+                (trial, video, drawn, json.dumps(swapped)),
+                (trial, video, drawn, json.dumps(unknown)),
+                (trial, video, drawn, json.dumps(missing)),
+                (trial, video, trial + "/raw.md", saved),
+            ]
+            for case in cases:
+                with self.subTest(folder=folder.name, case=case[1:]):
+                    store_review(folder, *case)
+                    with self.assertRaises(ValueError):
+                        read_review(folder)
+            store_review(folder, trial, video, drawn, saved)
+            self.assertEqual(read_review(folder), "independent finding")
+
+    def test_missing_material_and_paths_outside_the_project(self):
+        self.first_review()
+        trial, video, drawn, saved = review_row(self.session)
+        for case, error in [
+            ((trial, "../outside.mp4", drawn, saved), ValueError),
+            ((trial, video + ".missing", drawn, saved), FileNotFoundError),
+            ((str(PureWindowsPath("Q:/nowhere/clip.mp4")), video, drawn, saved), ValueError),
+        ]:
+            with self.subTest(case=case[:2]):
+                store_review(self.session, *case)
+                with self.assertRaises(error):
+                    read_review(self.session)
+        store_review(self.session, trial, video, drawn, saved)
+        self.assertEqual(read_review(self.session), "independent finding")
 
     def test_reject_inconsistent_verdict(self):
         self.first_review()

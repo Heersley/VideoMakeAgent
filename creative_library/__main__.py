@@ -89,7 +89,11 @@ def run(args):
         output = folder / f"survey-{args.video.stem}-{first}-{stop}.jpg"
         page.save(output, quality=94)
         return {"duration": count / fps, "frames": count, "fps": fps, "sheet": str(output)}
-    with library(args.root, create=args.action in ("import", "remember")) as db:
+    with library(
+        args.root,
+        create=args.action in ("import", "remember"),
+        readonly=args.action in ("search", "view", "recall"),
+    ) as db:
         match args.action:
             case "approve":
                 approve(db, args.shot, args.tags, args.evidence)

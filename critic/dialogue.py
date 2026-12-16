@@ -24,6 +24,7 @@ from critic.playback import Playback
 from critic.protocol import DEFAULT_ACTION_BUDGET, DIALOGUE
 from critic.references import screening_tools
 from critic.screening import Film
+from tools.locate import find, parse, record
 from tools.render_text import make_screen_lookup
 from tools.text_review import sha256
 
@@ -33,18 +34,44 @@ TURN_INDEX = """CREATE TABLE IF NOT EXISTS turn_evidence(
 )"""
 
 
+TRIAL_FILES = ("messages.json", "raw.md", "result.json", "evidence.json")
+
+
 def _materials(trial, video, drawn):
-    files = [trial / name for name in ("messages.json", "raw.md", "result.json")]
+    """Digests of the sealed materials, keyed by what each one is used for."""
+    files = {name: trial / name for name in TRIAL_FILES[:3]}
     result = json.loads((trial / "result.json").read_bytes())
     if result.get("format") in (2, 3):
-        files.append(trial / "evidence.json")
-        verify_manifest(trial, messages_from_dict(json.loads(files[0].read_bytes())))
-    hashes = {str(p.resolve()): sha256(p) for p in [*files, video, drawn]}
+        files["evidence.json"] = trial / "evidence.json"
+        verify_manifest(trial, messages_from_dict(json.loads(files["messages.json"].read_bytes())))
+    files.update(video=video, drawn=drawn)
+    hashes = {role: sha256(p) for role, p in files.items()}
+    try:
+        bound = json.loads(drawn.read_bytes())["video_sha256"] == hashes["video"]
+    except (ValueError, KeyError, TypeError):
+        bound = False
+    if not bound:
+        raise ValueError("Review or media changed: draw record and video do not match")
     snapshot = result.get("references_sha256")
     if snapshot is not None:
         hashes["references_sha256"] = snapshot
-    load_snapshot(trial, hashes[str(video.resolve())], snapshot)
+    load_snapshot(trial, hashes["video"], snapshot)
     return hashes
+
+
+def _roles(trial, video, drawn, saved):
+    """Older seals keyed the same digests by absolute path. Bind each key to its role."""
+    if saved.keys() <= {*TRIAL_FILES, "video", "drawn", "references_sha256"}:
+        return dict(saved)
+    names = {str(parse(trial) / name): name for name in TRIAL_FILES}
+    names.update({video: "video", drawn: "drawn", "references_sha256": "references_sha256"})
+    roles = {}
+    for key, digest in saved.items():
+        role = names.get(key)
+        if role is None or role in roles:
+            raise ValueError("Review record names unknown materials")
+        roles[role] = digest
+    return roles
 
 
 def _load_review(trial):
@@ -79,7 +106,7 @@ def seal(folder, trial, video, drawn):
         db.execute("CREATE TABLE review(trial TEXT, video TEXT, drawn TEXT, hashes TEXT)")
         db.execute(
             "INSERT INTO review VALUES (?,?,?,?)",
-            (str(trial), str(video), str(drawn), json.dumps(hashes)),
+            (record(trial), record(video), record(drawn), json.dumps(hashes)),
         )
         db.execute("""CREATE TABLE turns (
             id INTEGER PRIMARY KEY, created TEXT DEFAULT CURRENT_TIMESTAMP,
@@ -106,9 +133,10 @@ def history(folder):
 
 
 def _verified_review(db):
+    """Find the materials on this machine. The sealed digests decide, never the paths."""
     t, v, d, saved = db.execute("SELECT * FROM review").fetchone()
-    trial, video, drawn = map(Path, (t, v, d))
-    hashes = json.loads(saved)
+    hashes = _roles(t, v, d, json.loads(saved))
+    trial, video, drawn = find(t, directory=True), find(v), find(d)
     if _materials(trial, video, drawn) != hashes:
         raise ValueError("Review or media changed")
     return trial, video, drawn, hashes, _load_review(trial)
@@ -227,7 +255,7 @@ def _exchange(folder, message, limit, request_id, bridge):
             tools = screening_tools(
                 film,
                 trial,
-                hashes[str(video)],
+                hashes["video"],
                 hashes.get("references_sha256"),
                 playback=playback,
                 image_limit=limits.images,

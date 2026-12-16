@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from creative_library.media import interval, timing
+from tools.locate import PathUnresolved, SourceChanged, SourceUnavailable, locate, record
 from tools.text_review import sha256
 
 DEFAULT_ROOT = Path(".local/creative")
@@ -39,18 +40,23 @@ CREATE TABLE IF NOT EXISTS approvals (
 
 
 @contextmanager
-def library(root=DEFAULT_ROOT, *, create=False):
+def library(root=DEFAULT_ROOT, *, create=False, readonly=False):
+    """Read-only use neither writes rows nor adds tables to an older catalog."""
     root = Path(root)
     if create:
         root.mkdir(parents=True, exist_ok=True)
     path = (root / "catalog.sqlite").resolve()
     if not create and not path.is_file():
         raise ValueError("No local library here. Import a video or record a memory first.")
-    db = sqlite3.connect(path)
+    if readonly:
+        db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+    else:
+        db = sqlite3.connect(path)
     try:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys = ON")
-        db.executescript(SCHEMA)
+        if not readonly:
+            db.executescript(SCHEMA)
         with db:
             yield db
     finally:
@@ -137,12 +143,16 @@ def _metadata(data, fps, count):
 
 
 def ingest(db, video, data, *, replace=False):
-    """Index the original in place. Changes require explicit replacement of that digest."""
+    """Index the original in place. Changes require explicit replacement of that digest.
+
+    The same content with the same notes keeps its shot numbers wherever it is opened.
+    Only when the stored location no longer leads to it here is the location updated.
+    """
     video = Path(video).resolve(strict=True)
     fps, count = timing(video)
     meta, rows = _metadata(data, fps, count)
     digest = sha256(video)
-    values = (digest, str(video), *meta, fps, count)
+    values = (digest, record(video), *meta, fps, count)
     with db:
         old = db.execute("SELECT * FROM videos WHERE digest=?", (digest,)).fetchone()
         if old:
@@ -153,8 +163,14 @@ def ingest(db, video, data, *, replace=False):
                     (digest,),
                 )
             ]
-            if tuple(old) == values and existing == rows:
-                return {"digest": digest, "shots": len(rows), "changed": False}
+            if tuple(old)[2:] == values[2:] and existing == rows:
+                result = {"digest": digest, "shots": len(rows), "changed": False}
+                try:
+                    locate(old["path"], digest)
+                except (PathUnresolved, SourceUnavailable, SourceChanged):
+                    db.execute("UPDATE videos SET path=? WHERE digest=?", (values[1], digest))
+                    result.update(changed=True, relocated=True)
+                return result
             if not replace:
                 raise ValueError(
                     "Already indexed with different metadata. Use --replace to reindex."
@@ -193,10 +209,7 @@ def shot(db, shot_id):
     ).fetchone()
     if not row:
         raise ValueError("Unknown shot")
-    path = Path(row["path"])
-    if not path.is_file() or sha256(path) != row["digest"]:
-        raise ValueError("Source missing or changed since import")
-    return row
+    return {**dict(row), "path": locate(row["path"], row["digest"])}
 
 
 def read_json(path):

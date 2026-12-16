@@ -1,9 +1,12 @@
 """Private-catalog and Director workflows, using only generated colors."""
 
 import json
+import os
+import shutil
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -14,6 +17,7 @@ from creative_library.access import approve, freeze, load_snapshot, revoke
 from creative_library.catalog import ingest, library, search, shot
 from creative_library.media import excerpt, interval, timing
 from creative_library.memory import recall, remember, withdraw
+from tools.locate import PROJECT, PathUnresolved, SourceChanged, SourceUnavailable
 from tools.text_review import sha256
 
 
@@ -174,7 +178,7 @@ class LibraryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Work ID"):
             freeze(self.path, self.root, "other", sha256(self.video))
         self.video.write_bytes(b"different now")
-        with self.assertRaisesRegex(ValueError, "missing or changed"):
+        with self.assertRaisesRegex(ValueError, "changed"):
             freeze(self.path, self.root, "other", "different-cut")
 
     def test_mixed_corpus_and_revoke(self):
@@ -206,6 +210,110 @@ class LibraryTest(unittest.TestCase):
             load_snapshot(self.root, "OTHER", digest)
         with self.assertRaisesRegex(ValueError, "Unexpected"):
             load_snapshot(self.root, "target", None)
+
+    def set_path(self, digest, text):
+        with library(self.path) as db:
+            db.execute("UPDATE videos SET path=? WHERE digest=?", (text, digest))
+
+    def stored(self):
+        with library(self.path, readonly=True) as db:
+            return dict(db.execute("SELECT digest,path FROM videos").fetchall())
+
+    def shots(self):
+        with library(self.path, readonly=True) as db:
+            return db.execute("SELECT id,first,stop FROM shots ORDER BY id").fetchall()
+
+    def test_external_source_from_another_system(self):
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        folder = Path(outside.name) / "inbox"
+        folder.mkdir()
+        source = stripe_movie(folder / "参考.mp4", blue=90)
+        spec = self.root / "index.json"
+        spec.write_text(json.dumps(manifest(origin="external")), encoding="utf-8")
+        self.cli("import", source, spec)
+        digest = sha256(source)
+        self.assertEqual(self.stored()[digest], str(source.resolve()))
+        (sid,) = (row[0] for row in self.shots())
+        other = PurePosixPath if os.name == "nt" else PureWindowsPath
+        recorded = other("/srv/media" if other is PurePosixPath else "Z:/Media")
+        self.set_path(digest, str(recorded / "inbox" / "参考.mp4"))
+        paths = self.root / "paths.json"
+        with patch("tools.locate.MAPPING", paths):
+            with self.assertRaises(PathUnresolved):
+                self.cli("view", sid, "--samples", 2)
+            paths.write_text(json.dumps({str(recorded): [str(self.root / "absent")]}), "utf-8")
+            with self.assertRaisesRegex(SourceUnavailable, "not accessible"):
+                self.cli("view", sid, "--samples", 2)
+            paths.write_text(json.dumps({str(recorded): [outside.name]}), "utf-8")
+            self.assertTrue(Path(self.cli("view", sid, "--samples", 2)["sheet"]).is_file())
+            with library(self.path) as db:
+                self.assertEqual(shot(db, sid)["path"], source)
+            self.assertEqual(self.stored()[digest], str(recorded / "inbox" / "参考.mp4"))
+            source.write_bytes(b"edited")
+            with self.assertRaises(SourceChanged):
+                self.cli("view", sid, "--samples", 2)
+
+    def test_reimport_keeps_shot_numbers_across_path_spellings(self):
+        data = manifest(origin="external", visibility="public")
+        with library(self.path, create=True) as db:
+            ingest(db, self.video, data)
+            approve(db, 1, ["光点"], "basis")
+        digest = sha256(self.video)
+        relative = self.video.resolve().relative_to(PROJECT).as_posix()
+        self.assertEqual(self.stored()[digest], relative)
+        before = self.shots()
+        older = str(PureWindowsPath("D:/Projects/vma").joinpath(*relative.split("/")))
+        self.set_path(digest, older)
+        with library(self.path) as db:
+            for replace in (False, True):
+                self.assertFalse(ingest(db, self.video, data, replace=replace)["changed"])
+        self.assertEqual(self.stored()[digest], older)
+        moved = self.root / "moved" / "样片.mp4"
+        moved.parent.mkdir()
+        shutil.move(self.video, moved)
+        with library(self.path) as db:
+            # Unresolved where the old spelling is foreign, unavailable where it is native.
+            with self.assertRaises((PathUnresolved, SourceUnavailable)):
+                shot(db, 1)
+            result = ingest(db, moved, data)
+            self.assertEqual(result["relocated"], True)
+            self.assertEqual(shot(db, 1)["path"], moved.resolve())
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM approvals").fetchone()[0], 1)
+        self.assertEqual(self.shots(), before)
+        self.assertEqual(self.stored()[digest], moved.resolve().relative_to(PROJECT).as_posix())
+
+    def test_swapped_or_escaping_paths_fail_closed(self):
+        other = stripe_movie(self.root / "other.mp4", blue=200)
+        with library(self.path, create=True) as db:
+            ingest(db, self.video, manifest())
+            ingest(db, other, manifest(work="other"))
+        paths = self.stored()
+        a, b = sha256(self.video), sha256(other)
+        self.set_path(a, paths[b])
+        self.set_path(b, paths[a])
+        with library(self.path, readonly=True) as db:
+            for sid in (1, 2):
+                with self.assertRaisesRegex(SourceChanged, "changed"):
+                    shot(db, sid)
+        self.set_path(a, "../outside.mp4")
+        with library(self.path, readonly=True) as db, self.assertRaisesRegex(ValueError, "leaves"):
+            shot(db, 1)
+
+    def test_reading_an_older_catalog_changes_nothing(self):
+        with library(self.path, create=True) as db:
+            ingest(db, self.video, manifest())
+            remember(db, "experience", "cycle", "蓝色", "evidence")
+            db.execute("DROP TABLE approvals")
+        catalog = self.path / "catalog.sqlite"
+        before = catalog.read_bytes()
+        self.assertEqual(len(self.cli("search", "*")), 1)
+        self.assertTrue(self.cli("view", 1, "--samples", 2)["sheet"])
+        self.assertEqual(len(self.cli("recall", "蓝色")), 1)
+        self.assertEqual(catalog.read_bytes(), before)
+        with library(self.path, readonly=True) as db:
+            with self.assertRaises(Exception):
+                db.execute("INSERT INTO memories(kind,scope,body,source) VALUES (1,2,3,4)")
 
     def test_memory_separation_and_correction(self):
         with library(self.path, create=True) as db:
