@@ -440,7 +440,8 @@ class ClaudeSessionTest(unittest.TestCase):
 
     def test_login_location_changes_the_discussion_signature(self):
         home = self.batch / "claude-home"
-        which = patch("shutil.which", return_value=__file__)
+        # Windows only accepts a native .exe, so the stand-in is named like one everywhere.
+        which = patch("shutil.which", return_value=str(self.batch / "test-claude.exe"))
         with patch.object(cc, "settings", REAL_SETTINGS), which:
             before = worker.signature()
             with patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(home)):
