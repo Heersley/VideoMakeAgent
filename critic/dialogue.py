@@ -17,9 +17,10 @@ from langchain_core.messages import (
 
 from creative_library.access import load_snapshot
 from critic.context import Context, Limits
-from critic.evidence import Images, manifest, verify_manifest
+from critic.evidence import MediaStore, manifest, verify_files, verify_manifest
 from critic.harness import run_turn
 from critic.inference import InferenceModel
+from critic.playback import Playback
 from critic.protocol import DEFAULT_ACTION_BUDGET, DIALOGUE
 from critic.references import screening_tools
 from critic.screening import Film
@@ -35,7 +36,7 @@ TURN_INDEX = """CREATE TABLE IF NOT EXISTS turn_evidence(
 def _materials(trial, video, drawn):
     files = [trial / name for name in ("messages.json", "raw.md", "result.json")]
     result = json.loads((trial / "result.json").read_bytes())
-    if result.get("format") == 2:
+    if result.get("format") in (2, 3):
         files.append(trial / "evidence.json")
         verify_manifest(trial, messages_from_dict(json.loads(files[0].read_bytes())))
     hashes = {str(p.resolve()): sha256(p) for p in [*files, video, drawn]}
@@ -185,7 +186,7 @@ def _restore(db, prior, store, *, legacy):
             )
         }
     last_id = 0
-    keys = set()
+    records = []
     for last_id, *row in db.execute(
         "SELECT id,director,kind,critic,messages FROM turns ORDER BY id"
     ):
@@ -194,14 +195,13 @@ def _restore(db, prior, store, *, legacy):
             digest, saved = inventory.pop(last_id)
             if digest != _turn_digest(row) or manifest(messages) != saved:
                 raise ValueError("Discussion record changed")
-            keys.update(key for observation in saved for key in observation["images"])
+            records.extend(saved)
         elif not legacy:
             raise ValueError("Missing discussion evidence")
         prior.extend(messages)
     if inventory:
         raise ValueError("Missing discussion turn")
-    for key in keys:
-        store.verify(key)
+    verify_files(store, records)
     return last_id
 
 
@@ -212,18 +212,33 @@ def _exchange(folder, message, limit, request_id, bridge):
         cached = _receipt(db, request_id, message)
         if cached:
             return cached
-        store = Images(folder, sealed=trial)
+        store = MediaStore(folder, sealed=trial)
         result = json.loads((trial / "result.json").read_bytes())
-        last_id = _restore(db, prior, store, legacy=result.get("format") != 2)
-        bridge.context = Context(store, Limits(**result.get("limits", {})))
+        last_id = _restore(db, prior, store, legacy=result.get("format") not in (2, 3))
+        limits = Limits(**result.get("limits", {}))
         film = Film(video, make_screen_lookup(drawn, video=video))
-        state = run_turn(
-            bridge,
-            [*prior, HumanMessage(content=message)],
-            screening_tools(film, trial, hashes[str(video)], hashes.get("references_sha256")),
-            limit=limit,
-            role=DIALOGUE,
-        )
+        with bridge.session():
+            playback = None
+            if result.get("format") == 3:
+                original = Playback(**result["playback"])
+                current = bridge.playback()
+                playback = Playback(original.audio and current.audio, current.video)
+            bridge.context = Context(store, limits, playback)
+            tools = screening_tools(
+                film,
+                trial,
+                hashes[str(video)],
+                hashes.get("references_sha256"),
+                playback=playback,
+                image_limit=limits.images,
+            )
+            state = run_turn(
+                bridge,
+                [*prior, HumanMessage(content=message)],
+                tools,
+                limit=limit,
+                role=DIALOGUE,
+            )
         if _materials(trial, video, drawn) != hashes:
             raise ValueError("Review or media changed during discussion")
         turn = state[len(prior) :]
@@ -247,9 +262,7 @@ def _exchange(folder, message, limit, request_id, bridge):
             kind = "pass"
         saved = store.serialize(turn)
         observations = manifest(messages_from_dict(saved))
-        for observation in observations:
-            for key in observation["images"]:
-                store.verify(key)
+        verify_files(store, observations)
         values = (message, kind, last.content, json.dumps(saved, ensure_ascii=False))
         index = json.dumps(observations, ensure_ascii=False)
         digest = _turn_digest(values)

@@ -21,7 +21,7 @@ if HAS_CHAIN:
 
     from critic.context import CapacityError, Limits
     from critic.dialogue import history, message_critic, read_review
-    from critic.evidence import Images, history_blocks
+    from critic.evidence import MediaStore, history_blocks
     from experiments.critic_005.run import render
     from experiments.critic_007.audit import audit
     from experiments.critic_007.run import screen
@@ -188,7 +188,7 @@ class ContextTest(unittest.TestCase):
         self.assertNotIn("failed", str(ok.seen))
         for outside in ("..", "0" * 63, "0" * 63 + "/", "A" * 64):
             with self.assertRaises(ValueError):
-                Images(self.trial).verify(outside)
+                MediaStore(self.trial).verify(outside)
 
     def test_pins_cannot_be_discarded_silently(self):
         with patch.dict(os.environ, VMA_CRITIC_IMAGES="6"):

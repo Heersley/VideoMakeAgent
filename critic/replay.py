@@ -12,10 +12,11 @@ from langchain_core.utils.function_calling import convert_to_openai_tool
 
 from critic import app_server
 from critic.context import Context, Limits
-from critic.evidence import Images, verify_manifest
+from critic.evidence import MediaStore, verify_manifest
 from critic.inference import prepare
 from critic.protocol import (
     DEFAULT_ACTION_BUDGET,
+    LEGACY_ROLE,
     ROLE,
     decode,
     instructions,
@@ -27,11 +28,12 @@ def read(path):
     return decode(path.read_bytes())
 
 
-def replay(trial, result, opening, bound):
+def replay(trial, result, opening, bound, playback=None):
     if not __debug__:
         raise RuntimeError("Review audit requires assertions enabled")
-    archive = Images(trial, readonly=True)
-    memory = Context(archive, Limits(**result["limits"]))
+    archive = MediaStore(trial, readonly=True)
+    memory = Context(archive, Limits(**result["limits"]), playback)
+    role = ROLE if playback is not None else LEGACY_ROLE
     tools = {fn.__name__: fn for fn in [*bound, memory.tool()]}
     schemas = [
         convert_to_openai_tool(StructuredTool.from_function(fn))["function"]
@@ -61,7 +63,7 @@ def replay(trial, result, opening, bound):
             provider = identity
         assert identity == provider
         request = prepare(
-            [SystemMessage(content=ROLE), *messages[: 2 * i + 1]],
+            [SystemMessage(content=role), *messages[: 2 * i + 1]],
             schemas,
             limit,
             False,
@@ -73,6 +75,10 @@ def replay(trial, result, opening, bound):
         assert info["context"] == request.context and info["prompt_bytes"] == len(prompt)
         assert read(root / "packet/images.json") == request.images
         assert info["active_images"] == len(request.images)
+        if playback is not None:
+            assert read(root / "packet/media.json") == request.media
+            assert info["active_media"] == len(request.media)
+            assert not playback.video or info["transport"] == "langchain"
         raw = (response / "raw.md").read_bytes().decode()
         if info["transport"] == "codex_app_server":
             assert not info["inspect"] and info["turn_id"] not in seen_turns
@@ -81,6 +87,7 @@ def replay(trial, result, opening, bound):
                 previous is not None
                 and previous[0] == request.history[:-1]
                 and (request.images[: len(previous[1])] == previous[1])
+                and request.media[: request.media_start(len(request.history) - 1)] == previous[3]
             ):
                 start, offset = len(request.history) - 1, len(previous[1])
                 assert info["thread_id"] == previous[2]
@@ -90,6 +97,8 @@ def replay(trial, result, opening, bound):
                 threads.add(info["thread_id"])
             assert (start, offset) == (info["start"], info["image_start"])
             assert info["images_sent"] == len(request.images) - offset
+            if playback is not None:
+                assert info["media_sent"] == len(request.media) - request.media_start(start)
             sent = app_server.turn_input(request, start, offset)
             assert app_server.digest(sent) == info["input_digest"]
             events = [
@@ -98,7 +107,9 @@ def replay(trial, result, opening, bound):
             app_server.check_log(events, info, raw)
         else:
             assert info["images_sent"] == len(request.images)
-            rebuilt = {}
+            if playback is not None:
+                assert info["media_sent"] == len(request.media)
+            rebuilt = {"transport": info["transport"]}
             request.chat_input(rebuilt)
             assert info["input_digest"] == rebuilt["input_digest"]
         answer = parse_answer(decode(raw), request.actions)
@@ -128,6 +139,7 @@ def replay(trial, result, opening, bound):
             [*request.history, {"role": "ai", "content": [""], "calls": [action], "name": None}],
             request.images,
             info.get("thread_id"),
+            request.media,
         )
     print(
         "Verified",

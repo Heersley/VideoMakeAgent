@@ -48,6 +48,8 @@ def signature():
         str(auth),
         auth.stat().st_mtime_ns,
         os.getenv("VMA_CRITIC_CODEX_MODEL"),
+        os.getenv("VMA_CRITIC_AUDIO"),
+        os.getenv("VMA_CRITIC_VIDEO"),
         os.getenv("VMA_CRITIC_IDLE_SECONDS"),
         [(p.name, p.stat().st_mtime_ns) for p in sources],
     ]
@@ -92,6 +94,8 @@ def _spawn(folder, generation):
             "PYTHONPATH",
             "PYTHONUTF8",
             "VMA_CRITIC_CODEX_MODEL",
+            "VMA_CRITIC_AUDIO",
+            "VMA_CRITIC_VIDEO",
             "VMA_CRITIC_IDLE_SECONDS",
             "VMA_CRITIC_BACKEND",
         }

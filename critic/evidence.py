@@ -14,19 +14,34 @@ from tools.text_review import sha256
 
 DATA = "data:image/jpeg;base64,"
 REF = "vma:jpeg:"
+MIME = {"audio": "audio/wav", "video": "video/mp4"}
+SUFFIX = {"image": "jpg", "audio": "wav", "video": "mp4"}
 
 
-class Images:
+def _media_key(part):
+    kind = next((k for k, m in MIME.items() if part.get("mime_type") == m), None)
+    prefix = f"vma:{kind}:"
+    url = part.get("url", "")
+    if (
+        not kind
+        or not url.startswith(prefix)
+        or not re.fullmatch("[0-9a-f]{64}", url[len(prefix) :])
+    ):
+        raise ValueError("Invalid playback attachment")
+    return kind, url[len(prefix) :]
+
+
+class MediaStore:
     def __init__(self, root, *, sealed=None, readonly=False):
         self.root = Path(root) / "evidence"
         self.sealed = Path(sealed) / "evidence" if sealed else None
         self.readonly = readonly
         self._encoded = {}
 
-    def _path(self, key):
-        if not re.fullmatch("[0-9a-f]{64}", key):
+    def _path(self, key, kind="image"):
+        if kind not in SUFFIX or not re.fullmatch("[0-9a-f]{64}", key):
             raise ValueError("Invalid evidence reference")
-        name = key + ".jpg"
+        name = key + "." + SUFFIX[kind]
         for directory in (self.sealed, self.root):
             if directory is None:
                 continue
@@ -41,17 +56,20 @@ class Images:
                 return path
         return self.root / name
 
-    def verify(self, key):
-        path = self._path(key)
+    def verify(self, key, kind="image"):
+        path = self._path(key, kind)
         if not path.is_file() or sha256(path) != key:
             raise ValueError("Evidence changed or unavailable")
         return path
 
-    def url(self, key):
-        data = self._path(key).read_bytes()
+    def encoded(self, key, kind):
+        data = self._path(key, kind).read_bytes()
         if hashlib.sha256(data).hexdigest() != key:
             raise ValueError("Evidence changed")
-        return DATA + base64.b64encode(data).decode("ascii")
+        return base64.b64encode(data).decode("ascii")
+
+    def url(self, key):
+        return DATA + self.encoded(key, "image")
 
     def put(self, url):
         if url.startswith(REF):
@@ -61,14 +79,17 @@ class Images:
             return key
         if not url.startswith(DATA):
             raise ValueError("Expected embedded JPEG")
+        return self._put("image", url[len(DATA) :])
+
+    def _put(self, kind, encoded):
         # Never keep an unbounded collection of the original data URLs in memory.
-        fingerprint = hashlib.sha256(url.encode("ascii")).digest()
+        fingerprint = kind, hashlib.sha256(encoded.encode("ascii")).digest()
         if fingerprint not in self._encoded:
-            data = base64.b64decode(url[len(DATA) :], validate=True)
+            data = base64.b64decode(encoded, validate=True)
             key = hashlib.sha256(data).hexdigest()
-            path = self._path(key)
+            path = self._path(key, kind)
             if self.readonly or path.exists():
-                self.verify(key)
+                self.verify(key, kind)
             else:
                 self.root.mkdir(exist_ok=True)
                 with path.open("xb") as f:
@@ -88,11 +109,27 @@ class Images:
                     "url": REF + self.put(img["url"]),
                     "extras": {"sample_seconds": img["sample_seconds"]},
                 }
+            elif isinstance(block, dict) and block.get("type") in MIME:
+                kind = block["type"]
+                if block["mime_type"] != MIME[kind]:
+                    raise ValueError("Unexpected media type")
+                key = self._put(kind, block["base64"])
+                # LangChain ToolNode serializes audio/video lists as plain text.
+                # Use typed file references in the graph and rehydrate the bytes
+                # as actual audio/video blocks only at the provider boundary.
+                block = {
+                    "type": "file",
+                    "mime_type": MIME[kind],
+                    "url": f"vma:{kind}:{key}",
+                    "extras": block["extras"],
+                }
+            elif isinstance(block, dict) and block.get("type") == "file":
+                _media_key(block)
             saved.append(block)
         return saved
 
     def capture(self, fn):
-        """Replace image bytes before they enter the graph's message history."""
+        """Replace media bytes before they enter the graph's message history."""
 
         @wraps(fn)
         def invoke(*args, **kwargs):
@@ -111,7 +148,14 @@ def history_blocks(messages, store=None):
     """Use LangChain's portable block view. Only replay the selected fields."""
     history, images = [], []
     for msg in messages:
-        parts, positions = [], []
+        if (
+            store
+            and msg.type == "tool"
+            and msg.name == "inspect_clip"
+            and not isinstance(msg.content, list)
+        ):
+            raise ValueError("Expected structured clip evidence")
+        parts, positions, media = [], [], []
         calls = getattr(msg, "tool_calls", [])
         for part in msg.content_blocks:
             if part["type"] == "text":
@@ -126,6 +170,16 @@ def history_blocks(messages, store=None):
                 positions.append(len(parts))
                 images.append(store.put(url) if store else url)
                 parts.append(f"[附图 {len(images)}]")
+            elif (
+                part["type"] == "file"
+                and store
+                and msg.type == "tool"
+                and msg.name == "inspect_clip"
+            ):
+                meta = part["extras"]
+                kind, key = _media_key(part)
+                media.append((len(parts), kind, key, meta["end"] - meta["start"]))
+                parts.append("[媒体]")
             elif part["type"] == "tool_call" and msg.type == "ai":
                 if not any(all(part[k] == c[k] for k in ("name", "id", "args")) for c in calls):
                     raise ValueError("Unmatched tool call")
@@ -134,6 +188,8 @@ def history_blocks(messages, store=None):
         entry = {"role": msg.type, "content": parts or [""], "calls": calls, "name": msg.name}
         if store and positions:
             entry["image_positions"] = positions
+        if media:
+            entry["_media"] = media
         if msg.type == "ai" and "communication" in msg.additional_kwargs:
             entry["communication"] = msg.additional_kwargs["communication"]
         history.append(entry)
@@ -157,7 +213,7 @@ def manifest(messages):
         if call["name"] == MANAGE:
             continue
         payload = json.dumps(message.content, ensure_ascii=False, sort_keys=True)
-        images, times = [], []
+        images, times, media = [], [], []
         if isinstance(message.content, list):
             for p in message.content:
                 if isinstance(p, dict) and p["type"] == "image":
@@ -166,6 +222,15 @@ def manifest(messages):
                         raise ValueError("Expected archived image")
                     images.append(url[len(REF) :])
                     times.append(p["extras"]["sample_seconds"])
+                elif isinstance(p, dict) and p["type"] == "file":
+                    kind, key = _media_key(p)
+                    if (
+                        call["name"] != "inspect_clip"
+                        or kind == "audio"
+                        and call["args"]["film"] != "A"
+                    ):
+                        raise ValueError("Playback source unavailable")
+                    media.append({"type": kind, "sha256": key, "timing": p["extras"]})
         index.append(
             {
                 "id": evidence_id(call),
@@ -173,16 +238,22 @@ def manifest(messages):
                 "args": call["args"],
                 "images": images,
                 "sample_seconds": times,
+                **({"media": media} if media else {}),
                 "result_sha256": hashlib.sha256(payload.encode()).hexdigest(),
             }
         )
     return index
 
 
+def verify_files(archive, index):
+    keys = {("image", key) for row in index for key in row["images"]}
+    keys.update((p["type"], p["sha256"]) for row in index for p in row.get("media", []))
+    for kind, key in keys:
+        archive.verify(key, kind)
+
+
 def verify_manifest(folder, messages):
     index = json.loads((folder / "evidence.json").read_bytes())
     if index != manifest(messages):
         raise ValueError("Evidence index changed")
-    archive = Images(folder, readonly=True)
-    for key in {key for row in index for key in row["images"]}:
-        archive.verify(key)
+    verify_files(MediaStore(folder, readonly=True), index)

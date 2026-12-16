@@ -34,6 +34,7 @@ if HAS_CHAIN:
     from critic.screening import Film, media_tools
     from experiments.critic_005.run import render
     from experiments.critic_007.audit import audit
+    from experiments.critic_007.calibration import render as render_av
     from experiments.critic_007.run import screen
     from tools.render_text import make_screen_lookup
 
@@ -111,6 +112,25 @@ class InferenceTest(unittest.TestCase):
 
     def respond(self, **data):
         self.server.answers.append({"content": json.dumps(data)})
+
+    def test_chat_completions_carries_wav_and_ordered_images(self):
+        v, d = render_av(self.root / "playback")
+        self.respond(
+            action="inspect_clip", args={"film": "A", "start": 0, "end": 3, "fps": 4, "mode": "av"}
+        )
+        self.respond(final="ok")
+        with patch.dict(os.environ, VMA_CRITIC_AUDIO="1", VMA_CRITIC_VIDEO="auto"):
+            screen(self.root, v, d)
+        audit(self.root / "trial", v, d)
+        first, second = [r["messages"][1]["content"] for r in self.server.requests]
+        self.assertEqual([b["type"] for b in first], ["text"] * 3)
+        self.assertEqual(len(attachments(second)), 12)
+        self.assertEqual(second[-2]["type"], "input_audio")
+        self.assertEqual(second[-2]["input_audio"]["format"], "wav")
+        (audio,) = (self.root / "trial/evidence").glob("*.wav")
+        self.assertEqual(base64.b64decode(second[-2]["input_audio"]["data"]), audio.read_bytes())
+        self.assertNotIn("vma:audio:", str(second))
+        self.assertNotIn("HOST_ONLY_CALIBRATION", str(second))
 
     def test_review_discussion_without_host(self):
         self.respond(action="inspect_frame", args={"film": "A", "second": 1})

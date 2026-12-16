@@ -4,7 +4,7 @@ import base64
 import hashlib
 import json
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
@@ -18,7 +18,7 @@ from pydantic import Field, PrivateAttr
 
 from critic import codex_isolated
 from critic.context import CapacityError, Context, Window, is_edit
-from critic.evidence import history_blocks, manifest
+from critic.evidence import MIME, history_blocks, manifest
 from critic.protocol import (
     ACTION_NAMES,
     CONTACT,
@@ -29,7 +29,7 @@ from critic.protocol import (
     instructions,
     parse_answer,
 )
-from critic.providers import open_provider, settings
+from critic.providers import capabilities, open_provider, settings
 
 __all__ = ["InferenceModel", "settings"]
 
@@ -48,6 +48,7 @@ class Request:
 
     context: dict | None = None
     store: object = None
+    media: list = field(default_factory=list)
 
     def state(self):
         state = {"budget": f"剩余观察动作上限 {self.remaining}。"}
@@ -64,7 +65,25 @@ class Request:
         for image in self.images[start:]:
             yield self.store.url(image) if self.store else image
 
-    def content(self):
+    def media_start(self, start):
+        return sum(len(row.get("media_positions", [])) for row in self.history[:start])
+
+    def media_blocks(self, transport, start=0):
+        for item in self.media[start:]:
+            kind = item["type"]
+            data = self.store.encoded(item["sha256"], kind)
+            if transport == "langchain":
+                yield {"type": kind, "mime_type": MIME[kind], "base64": data}
+            elif kind != "audio":
+                raise ValueError("Unexpected video on this transport")
+            elif transport == "chat-completions":
+                yield {"type": "input_audio", "input_audio": {"data": data, "format": "wav"}}
+            elif transport == "codex_app_server":
+                yield "data:audio/wav;base64," + data
+            else:
+                raise ValueError("Unknown playback transport")
+
+    def content(self, transport="langchain"):
         if not self.store:
             return [
                 {"type": "text", "text": self.packet()},
@@ -74,10 +93,13 @@ class Request:
         # budget must not invalidate a prefix containing earlier observations.
         blocks = []
         images = iter(self.urls())
+        media = iter(self.media_blocks(transport))
         for entry in self.history:
             blocks.append({"type": "text", "text": encode(entry)})
             for _ in entry.get("image_positions", []):
                 blocks.append({"type": "image_url", "image_url": {"url": next(images)}})
+            for _ in entry.get("media_positions", []):
+                blocks.append(next(media))
         state = {"available_actions": [s["name"] for s in self.actions], **self.state()}
         blocks.append({"type": "text", "text": encode(state)})
         return blocks
@@ -89,7 +111,7 @@ class Request:
         """Record what crossed the model boundary, before any SDK transformations."""
         messages = [
             {"role": "system", "content": self.system},
-            {"role": "user", "content": self.content()},
+            {"role": "user", "content": self.content(info.get("transport", "langchain"))},
         ]
         info["input_digest"] = hashlib.sha256(encode(messages).encode()).hexdigest()
         return messages
@@ -120,10 +142,16 @@ def prepare(messages, schemas, budget, discussion, protocol, memory):
         raise ValueError("Critic budget exceeded")
     system = role + "\n" + protocol(remaining)
     status = None
+    media = []
     actions = list(schemas) if remaining else []
     if memory:
         window = memory.window = Window(history, images, memory.limits)
         history, images = window.rows, window.images
+        media = window.media
+        for attachment in media:
+            kind = attachment["type"]
+            if not memory.playback or not getattr(memory.playback, kind):
+                raise ValueError(f"Selected model cannot receive active {kind} evidence")
         status = window.status(budget - edits)
         if not window.original:
             actions = [s for s in actions if s["name"] != MANAGE]
@@ -131,7 +159,7 @@ def prepare(messages, schemas, budget, discussion, protocol, memory):
         system += "\n工具定义 " + encode([*schemas, *([CONTACT] if discussion else [])])
     if discussion:
         actions.append(CONTACT)
-    return Request(system, history, images, actions, remaining, status, store)
+    return Request(system, history, images, actions, remaining, status, store, media)
 
 
 def infer(session, request, root, discussion, memory):
@@ -152,6 +180,9 @@ def infer(session, request, root, discussion, memory):
         (response / "prompt.txt").write_bytes(prompt.encode())
         if request.store:
             (packet / "images.json").write_bytes(encode(request.images).encode())
+            if memory.playback is not None:
+                (packet / "media.json").write_bytes(encode(request.media).encode())
+                info.update(media_sent=len(request.media), active_media=len(request.media))
             info.update(
                 step=sum(len(h["calls"]) for h in request.history),
                 context=request.context,
@@ -211,6 +242,11 @@ class InferenceModel(BaseChatModel):
         if any(s["name"] not in ACTION_NAMES for s in schemas):
             raise ValueError("Unsupported Critic tool")
         return self.bind(schemas=schemas)
+
+    def playback(self):
+        if self._session is None:
+            raise RuntimeError("No active Critic session")
+        return capabilities(self._session)
 
     def protocol(self, remaining):
         return instructions(self.discussion)

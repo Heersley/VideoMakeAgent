@@ -30,6 +30,7 @@ if HAS_CHAIN:
     from critic.inference import InferenceModel
     from experiments.critic_005.run import render
     from experiments.critic_007.audit import audit
+    from experiments.critic_007.calibration import render as render_av
     from experiments.critic_007.run import screen
 
 
@@ -93,6 +94,22 @@ class Responses(BaseHTTPRequestHandler):
                 },
             },
         ]
+        if getattr(self.server, "emit_opaque_item", False):
+            item = {
+                "type": "reasoning",
+                "id": f"rs_{n}",
+                "summary": [{"type": "summary_text", "text": "SYNTHETIC_ONLY"}],
+            }
+            events[1]["output_index"] = events[2]["output_index"] = 1
+            events[3]["response"]["output"].insert(0, item)
+            events[1:1] = [
+                {
+                    "type": "response.output_item.added",
+                    "output_index": 0,
+                    "item": {**item, "summary": []},
+                },
+                {"type": "response.output_item.done", "output_index": 0, "item": item},
+            ]
         body = b"".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n".encode() for e in events)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -133,6 +150,8 @@ class AppServerTest(unittest.TestCase):
                 CODEX_HOME=str(home),
                 VMA_CRITIC_BACKEND="codex_isolated",
                 VMA_CRITIC_CODEX_MODEL="",
+                VMA_CRITIC_AUDIO="auto",
+                VMA_CRITIC_VIDEO="auto",
                 NO_PROXY="127.0.0.1,localhost",
                 HTTP_PROXY="http://127.0.0.1:1",
                 HTTPS_PROXY="http://127.0.0.1:1",
@@ -210,6 +229,59 @@ class AppServerTest(unittest.TestCase):
         self.assertNotIn("data:image", str(self.server.requests[2]))
         self.assertIn("data:image", str(self.server.requests[3]))
         audit(trial, self.video, self.drawn)
+
+    def test_real_binary_audio_echo_delta_fold_and_discussion(self):
+        from base64 import b64encode
+
+        self.server.emit_opaque_item = True
+        video, drawn = render_av(self.batch / "playback")
+        keys = [SimpleNamespace(hex=f"{i:032x}") for i in range(4)]
+        key = evidence_id({"id": keys[0].hex})
+        self.server.answers.extend(
+            [
+                {
+                    "action": "inspect_clip",
+                    "args": {"film": "A", "start": 0, "end": 1, "mode": "av", "fps": 4},
+                },
+                {"action": "find_screen_text", "args": {"film": "A", "query": "Q"}},
+                {
+                    "action": "manage_context",
+                    "args": {"operation": "collapse", "evidence": key, "summary": "clip"},
+                },
+                {"action": "manage_context", "args": {"operation": "restore", "evidence": key}},
+                {"final": "sealed"},
+                {"pass": True},
+                {"final": "reply"},
+            ]
+        )
+        with patch("critic.protocol.uuid4", side_effect=keys):
+            screen(self.batch, video, drawn)
+        trial = self.batch / "trial"
+        rows = records(trial)
+        self.assertEqual([r["media_sent"] for r in rows], [0, 1, 0, 0, 1])
+        self.assertEqual([r["images_sent"] for r in rows], [0, 4, 0, 0, 4])
+        self.assertEqual(len({r["pid"] for r in rows}), 1)
+        self.assertEqual(len({r["thread_id"] for r in rows}), 2)
+        (wav,) = (trial / "evidence").glob("*.wav")
+        url = "data:audio/wav;base64," + b64encode(wav.read_bytes()).decode()
+        self.assertNotIn("data:audio/", str(self.server.requests[0]["input"]))
+        self.assertIn(url, str(self.server.requests[1]["input"]))
+        self.assertNotIn(url, str(self.server.requests[3]["input"]))
+        self.assertIn(url, str(self.server.requests[4]["input"]))
+        self.assertNotIn("vma:audio:", str(self.server.requests))
+        for path in trial.glob("calls/*/response/events.jsonl"):
+            self.assertNotIn("SYNTHETIC_ONLY", path.read_text(encoding="utf8"))
+        audit(trial, video, drawn)
+        folder = self.batch / "discussion"
+        model = InferenceModel(work=folder / "calls", discussion=True)
+        with model.session():
+            _exchange(folder, "first", 10, "one", model)
+            _exchange(folder, "second", 10, "two", model)
+        a, b = records(folder)
+        self.assertEqual((a["media_sent"], b["media_sent"]), (1, 0))
+        self.assertEqual(a["thread_id"], b["thread_id"])
+        self.assertNotIn(a["thread_id"], {r["thread_id"] for r in rows})
+        self.assertIn(url, str(self.server.requests[5]["input"]))
 
     def test_worker_between_clients_and_recovery(self):
         self.server.answers.extend(
@@ -324,6 +396,74 @@ class BoundaryTest(unittest.TestCase):
                 self.assertRaises(codex_isolated.IsolationViolation),
             ):
                 srv._turn({"input": []}, {}, io.StringIO())
+
+    def test_opaque_provider_events_are_paired_but_never_stored(self):
+        srv = app_server.AppServer("unused", None)
+        srv.thread = "t"
+        user = {"type": "userMessage", "id": "first", "content": []}
+        opaque = {"type": "reasoning", "id": "middle", "summary": ["PRIVATE"], "content": []}
+        answer = {"type": "agentMessage", "id": "last", "text": "ok"}
+
+        def item_events(item):
+            return [
+                (method, {"turnId": "u", "item": item})
+                for method in ("item/started", "item/completed")
+            ]
+
+        def run(item=opaque, delta_id="middle", completed=None):
+            opened, closed = item_events(item)
+            events = [
+                ("turn/started", {"turn": {"id": "u", "items": []}}),
+                *item_events(user),
+                opened,
+                (
+                    "item/reasoning/summaryTextDelta",
+                    {"turnId": "u", "itemId": delta_id, "delta": "PRIVATE"},
+                ),
+                closed,
+                *item_events(answer),
+                (
+                    "turn/completed",
+                    {
+                        "turn": {
+                            "id": "u",
+                            "status": "completed",
+                            "items": completed or [item, answer],
+                        }
+                    },
+                ),
+            ]
+            info = {"thread_id": "t"}
+            log = io.StringIO()
+            with (
+                patch.object(
+                    srv,
+                    "_rpc",
+                    return_value={"turn": {"id": "u", "status": "inProgress", "items": []}},
+                ),
+                patch.object(srv, "_receive", side_effect=events),
+            ):
+                result = srv._turn({"input": []}, info, log)
+            self.assertNotIn("PRIVATE", log.getvalue())
+            return result, info, [json.loads(line) for line in log.getvalue().splitlines()]
+
+        answer_text, info, events = run()
+        self.assertEqual(answer_text, "ok")
+        self.assertEqual(len(events), 8)
+        events[3]["content"] = ["unexpected"]
+        with self.assertRaises(codex_isolated.IsolationViolation):
+            app_server.check_log(events, info, answer_text)
+        for changes in (
+            {"delta_id": "foreign"},
+            {"completed": [dict(opaque, id="different"), answer]},
+            {"item": dict(opaque, tool_calls=[{}])},
+            {"item": dict(opaque, type="commandExecution")},
+        ):
+            with (
+                self.subTest(changes=changes),
+                self.assertRaises(codex_isolated.IsolationViolation),
+            ):
+                run(**changes)
 
     def test_forbidden_rpc_and_cross_thread_input(self):
         for event in (

@@ -76,7 +76,7 @@ def legacy_film(video, index):
     return Film(video, lookup)
 
 
-def media_tools(films: dict[str, Film]):
+def media_tools(films: dict[str, Film], *, playback=None, image_limit=60):
     def inspect_frame(film: str, second: float) -> list:
         """按作品编号和秒数查看一帧。"""
         try:
@@ -111,4 +111,7 @@ def media_tools(films: dict[str, Film]):
             return {"error": "作品编号或关键词不可用。"}
         return films[film].lookup(query)
 
+    if playback is not None:
+        from critic.playback import clip_tool
+        inspect_clip = clip_tool(films, inspect_clip, playback, image_limit)
     return _register_media(inspect_frame, inspect_clip, find_screen_text)

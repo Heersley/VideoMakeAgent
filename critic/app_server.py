@@ -44,14 +44,17 @@ def turn_input(request, start, image_start):
         )
     )
     images = request.urls(image_start)
+    audio = request.media_blocks("codex_app_server", request.media_start(start))
     if start and request.history[-1]["role"] == "tool":
         output = [{"type": "input_text", "text": text}]
         output.extend({"type": "input_image", "image_url": url} for url in images)
+        output.extend({"type": "input_audio", "audio_url": url} for url in audio)
         return {"input": [], "toolOutput": {"name": request.history[-1]["name"], "output": output}}
     return {
         "input": [
             {"type": "text", "text": text},
             *({"type": "image", "url": url} for url in images),
+            *({"type": "audio", "url": url} for url in audio),
         ]
     }
 
@@ -77,21 +80,33 @@ def check_log(events, info, raw):
     """Audit the whitelisted lifecycle. Media and text are represented by digests."""
     kind = info["input_kind"]
     require(kind in ("userMessage", "functionCallOutput"))
-    expected = [
-        "turn/started",
-        "item/started",
-        "item/completed",
-        "item/started",
-        "item/completed",
-        "turn/completed",
-    ]
-    require([e["event"] for e in events] == expected)
+    require(len(events) >= 6 and len(events) % 2 == 0)
+    require(events[0]["event"] == "turn/started" and events[-1]["event"] == "turn/completed")
     require(all(e["thread"] == info["thread_id"] and e["turn"] == info["turn_id"] for e in events))
-    for first, item_type in ((1, kind), (3, "agentMessage")):
+    seen = set()
+    for first in range(1, len(events) - 1, 2):
+        item_type = (
+            kind if first == 1 else "agentMessage" if first == len(events) - 3 else "reasoning"
+        )
         opened, closed = events[first : first + 2]
+        require(opened["event"] == "item/started" and closed["event"] == "item/completed")
         require(opened["type"] == closed["type"] == item_type and opened["id"] == closed["id"])
-    require(events[2]["digest"] == info["input_digest"] and events[4]["digest"] == digest(raw))
-    require(events[5]["usage"] == info.get("usage"))
+        require(opened["id"] not in seen)
+        seen.add(opened["id"])
+        if item_type == "reasoning":
+            require(set(opened) == set(closed) == {"event", "thread", "turn", "type", "id"})
+    require(events[2]["digest"] == info["input_digest"] and events[-2]["digest"] == digest(raw))
+    require(events[-1]["usage"] == info.get("usage"))
+
+
+def _reasoning_id(item):
+    # Reasoning is opaque provider state. Never copy its text into a log or a prompt.
+    require(
+        item["type"] == "reasoning"
+        and set(item) <= {"id", "type", "content", "summary", "startedAtMs", "completedAtMs"}
+    )
+    require(isinstance(item["id"], str))
+    return item["id"]
 
 
 class AppServer:
@@ -106,6 +121,10 @@ class AppServer:
         self.prefix = None
         self.image_count = 0
         self.image_prefix = []
+        self.media_prefix = []
+        self.initialized = False
+        self.catalog_model = None
+        self.modalities = None
         self.notified = False
 
     def __enter__(self):
@@ -226,11 +245,44 @@ class AppServer:
         require(kind == "result")
         return result
 
-    def _start(self, system):
-        if self.thread is None:
+    def _initialize(self):
+        if not self.initialized:
             self._rpc("initialize", {"clientInfo": {"name": "vma_critic", "version": "1.0"}})
             self._send("initialized")
-        else:
+            self.initialized = True
+
+    def input_modalities(self):
+        if self.modalities is not None:
+            return self.modalities
+        timer = threading.Timer(60, self.proc.kill)
+        timer.start()
+        try:
+            self._initialize()
+            requested = os.getenv("VMA_CRITIC_CODEX_MODEL")
+            models = self._rpc("model/list", {"limit": 100})["data"]
+            entry = next(
+                (
+                    item
+                    for item in models
+                    if (item["id"] == requested if requested else item.get("isDefault"))
+                ),
+                None,
+            )
+            self.modalities = (
+                tuple(entry.get("inputModalities", ["text", "image"]))
+                if entry
+                else ("text", "image")
+            )
+            if "audio" in self.modalities:
+                self.catalog_model = entry["id"]
+            return self.modalities
+        finally:
+            timer.cancel()
+            timer.join()
+
+    def _start(self, system):
+        self._initialize()
+        if self.thread is not None:
             self.retired.add(self.thread)
             self._rpc("thread/unsubscribe", {"threadId": self.thread})
         args = {
@@ -262,6 +314,10 @@ class AppServer:
             and (not model or response["model"] == model),
             "Unexpected thread configuration",
         )
+        require(
+            not self.catalog_model or response["model"] == self.catalog_model,
+            "Selected model differs from its capability declaration",
+        )
         self.thread, self.model = thread["id"], response["model"]
         self.version = thread.get("cliVersion")
         self.system, self.notified = system, False
@@ -281,6 +337,7 @@ class AppServer:
         started = False
         active = None
         echo = False
+        reasoning = []
         while True:
             method, data = early.popleft() if early else self._receive()
             entry = {"event": method, "thread": self.thread, "turn": tid}
@@ -292,11 +349,15 @@ class AppServer:
                 if turn["status"] != "completed" or turn.get("error"):
                     raise RuntimeError("Codex did not complete the turn")
                 require(turn["id"] == tid and raw is not None and not active)
+                require(len(turn["items"]) >= 1)
+                *prior, final = turn["items"]
+                # Some versions omit all opaque items from the final public turn.
+                if prior:
+                    require([_reasoning_id(item) for item in prior] == reasoning)
                 require(
-                    len(turn["items"]) == 1
-                    and turn["items"][0]["type"] == "agentMessage"
-                    and turn["items"][0]["text"] == raw
-                    and turn["items"][0]["id"] == events[-1]["id"]
+                    final["type"] == "agentMessage"
+                    and final["text"] == raw
+                    and final["id"] == events[-1]["id"]
                 )
                 entry["usage"] = info.get("usage")
             else:
@@ -310,13 +371,27 @@ class AppServer:
                 if method == "item/agentMessage/delta":
                     require(active == ("agentMessage", data["itemId"]))
                     continue
+                if method in (
+                    "item/reasoning/summaryTextDelta",
+                    "item/reasoning/summaryPartAdded",
+                    "item/reasoning/textDelta",
+                ):
+                    require(active == ("reasoning", data["itemId"]))
+                    continue
                 require(method in ("item/started", "item/completed"))
                 item = data["item"]
                 kind = item["type"]
                 require(
-                    kind == (info["input_kind"] if not echo else "agentMessage") and raw is None
+                    raw is None
+                    and (
+                        kind in ("agentMessage", "reasoning")
+                        if echo
+                        else kind == info["input_kind"]
+                    )
                 )
                 require(isinstance(item["id"], str))
+                if kind == "reasoning":
+                    require(_reasoning_id(item) not in reasoning)
                 if kind == "agentMessage":
                     require(
                         item.get("phase") in (None, "final_answer")
@@ -337,6 +412,8 @@ class AppServer:
                         _check_echo(item, sent)
                         entry["digest"] = info["input_digest"]
                         echo = True
+                    elif kind == "reasoning":
+                        reasoning.append(item["id"])
                     else:
                         raw = item["text"]
                         require(isinstance(raw, str))
@@ -355,6 +432,7 @@ class AppServer:
             or self.system != request.system
             or digest(request.history[:start]) != self.prefix
             or (request.store and request.images[: self.image_count] != self.image_prefix)
+            or request.media[: request.media_start(start)] != self.media_prefix
         ):
             start = 0
             self.image_count = 0
@@ -364,6 +442,8 @@ class AppServer:
             if start == 0:
                 self._start(request.system)
             sent = turn_input(request, start, self.image_count)
+            if "active_media" in info:
+                info.update(media_sent=len(request.media) - request.media_start(start))
             info.update(
                 thread_id=self.thread,
                 model=self.model,
@@ -384,3 +464,4 @@ class AppServer:
         self.prefix = digest([*request.history, answer])
         self.image_count = len(request.images)
         self.image_prefix = request.images[:] if request.store else []
+        self.media_prefix = request.media[:]

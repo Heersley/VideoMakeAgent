@@ -10,7 +10,30 @@ from langchain_core.globals import get_llm_cache
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from critic import codex_isolated
+from critic.playback import Playback
 from critic.protocol import unique_fields
+
+
+def _enabled(name, supported):
+    value = os.getenv("VMA_CRITIC_" + name, "auto").strip().lower()
+    if value not in ("auto", "0", "1"):
+        raise ValueError(f"Expected VMA_CRITIC_{name} to be auto, 0 or 1")
+    if value == "1" and supported is False:
+        raise ValueError(f"Selected provider does not support {name.lower()} input")
+    return supported is True if value == "auto" else value == "1"
+
+
+def capabilities(session):
+    """Never infer capabilities from a provider's or model's name."""
+    if session.transport == "codex_app_server":
+        audio = "audio" in session.input_modalities()
+        video = False
+    elif session.transport == "langchain":
+        profile = session.model.profile or {}
+        audio, video = profile.get("audio_inputs"), profile.get("video_inputs")
+    else:
+        audio, video = None, False
+    return Playback(_enabled("AUDIO", audio), _enabled("VIDEO", video))
 
 
 def settings():

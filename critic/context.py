@@ -20,18 +20,22 @@ def is_edit(call):
 class Limits:
     images: int = DEFAULT_ACTION_BUDGET * 6
     text: int = 65536
+    seconds: int = 30
 
     def __post_init__(self):
         if type(self.images) is not int or not 6 <= self.images <= 600:
             raise ValueError("Expected 6 to 600 working images")
         if type(self.text) is not int or not 1024 <= self.text <= 1_000_000:
             raise ValueError("Expected 1024 to 1000000 observation characters")
+        if type(self.seconds) is not int or not 10 <= self.seconds <= 300:
+            raise ValueError("Expected 10 to 300 seconds of active media")
 
     @classmethod
     def configured(cls):
         return cls(
             int(os.getenv("VMA_CRITIC_IMAGES", cls.images)),
             int(os.getenv("VMA_CRITIC_TEXT", cls.text)),
+            int(os.getenv("VMA_CRITIC_SECONDS", cls.seconds)),
         )
 
 
@@ -47,6 +51,7 @@ class Window:
         self.pinned = set()
         self.sizes = {}
         self.images = []
+        self.media = []
         before = 0
         for i, item in enumerate(history):
             row = dict(item)
@@ -71,17 +76,24 @@ class Window:
                     raise ValueError("Duplicate evidence ID")
                 row["evidence"] = key
                 self.original[key] = dict(row)
-                self.sizes[key] = (len(row.get("_images", [])), sum(map(len, row["content"])))
+                # The video and the matching audio cover the same interval.
+                seconds = max((item[3] for item in row.get("_media", [])), default=0)
+                self.sizes[key] = (
+                    len(row.get("_images", [])),
+                    sum(map(len, row["content"])),
+                    seconds,
+                )
                 self.active[key] = row
             self._fit()
         if before != len(images):
             raise ValueError("Unexpected evidence count")
         # Each visible JPEG has one attachment even when several instants share it.
         # Keep every time and occurrence ID. An evicted image can be attached again.
-        numbers = {}
+        numbers, clips = {}, {}
         for row in self.rows:
-            if "image_positions" in row:
+            if "image_positions" in row or "_media" in row:
                 row["content"] = list(row["content"])
+            if "image_positions" in row:
                 attached = []
                 for pos, image in zip(row["image_positions"], row.pop("_images"), strict=True):
                     if image not in numbers:
@@ -90,6 +102,16 @@ class Window:
                         attached.append(pos)
                     row["content"][pos] = f"[附图 {numbers[image]}]"
                 row["image_positions"] = attached
+            if "_media" in row:
+                attached = []
+                for pos, kind, key, _ in row.pop("_media"):
+                    label = "音频" if kind == "audio" else "视频"
+                    if (kind, key) not in clips:
+                        self.media.append({"type": kind, "sha256": key})
+                        clips[kind, key] = len(self.media)
+                        attached.append(pos)
+                    row["content"][pos] = f"[{label} {clips[kind, key]}]"
+                row["media_positions"] = attached
 
     def check(self, operation, evidence, summary=""):
         if evidence not in self.original:
@@ -124,24 +146,28 @@ class Window:
             if "_images" in original:
                 row["image_positions"] = original["image_positions"]
                 row["_images"] = original["_images"]
+            if "_media" in original:
+                row["_media"] = original["_media"]
             self.active[evidence] = row
 
     def _fold(self, key, summary):
         row = self.active.pop(key)
         row.pop("_images", None)
+        row.pop("_media", None)
         row.pop("image_positions", None)
         row["content"] = [summary or "已折叠，可按编号恢复原件。"]
         row["folded"] = "critic" if summary else "capacity"
         self.folded[key] = row["folded"]
 
     def _usage(self):
-        return tuple(sum(self.sizes[k][i] for k in self.active) for i in (0, 1))
+        return tuple(sum(self.sizes[k][i] for k in self.active) for i in (0, 1, 2))
 
     def _fit(self):
         # Leave the latest observation intact. Prefer Critic-selected retention.
         while self.active:
-            count, chars = self._usage()
-            if count <= self.limits.images and chars <= self.limits.text:
+            count, chars, seconds = self._usage()
+            full = seconds > self.limits.seconds + 1e-9
+            if count <= self.limits.images and chars <= self.limits.text and not full:
                 return
             newest = next(reversed(self.active))
             candidates = (
@@ -152,6 +178,7 @@ class Window:
                 and (
                     (count > self.limits.images and self.sizes[k][0])
                     or (chars > self.limits.text and self.sizes[k][1])
+                    or (full and self.sizes[k][2])
                 )
             )
             victim = next(candidates, None)
@@ -160,7 +187,7 @@ class Window:
             self._fold(victim, "")
 
     def status(self, edits):
-        count, chars = self._usage()
+        count, chars, seconds = self._usage()
         return {
             "images": count,
             "attachments": len(self.images),
@@ -170,15 +197,21 @@ class Window:
             "management_remaining": edits,
             "pinned": sorted(self.pinned),
             "folded": self.folded,
+            **(
+                {"media_seconds": round(seconds, 6), "media_limit": self.limits.seconds}
+                if self.media
+                else {}
+            ),
         }
 
 
 class Context:
     """Tool access is scoped to the last projected history in this graph."""
 
-    def __init__(self, archive, limits):
+    def __init__(self, archive, limits, playback=None):
         self.archive = archive
         self.limits = limits
+        self.playback = playback
         self.window = None
 
     def tool(self):

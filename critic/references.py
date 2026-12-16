@@ -6,11 +6,11 @@ from critic.harness import _register_media
 from critic.screening import Film, media_tools
 
 
-def screening_tools(film, trial, target, snapshot):
+def screening_tools(film, trial, target, snapshot, *, playback=None, image_limit=60):
     references = load_snapshot(trial, target, snapshot)
     films = {"A": film}
     if not references:
-        return media_tools(films)
+        return media_tools(films, playback=playback, image_limit=image_limit)
 
     def unavailable(_):
         return {"error": "参考片段没有画面文字索引。"}
@@ -28,4 +28,7 @@ def screening_tools(film, trial, target, snapshot):
         hits = rank(query, rows, {"tags": 1}, limit=6, offset=offset)
         return {"matches": hits[:5], "more": len(hits) > 5}
 
-    return [*media_tools(films), *_register_media(search_reference)]
+    return [
+        *media_tools(films, playback=playback, image_limit=image_limit),
+        *_register_media(search_reference),
+    ]

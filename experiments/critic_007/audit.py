@@ -10,8 +10,9 @@ from langchain_core.tools import StructuredTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
 from critic import app_server, codex_isolated
-from critic.harness import ROLE
 from critic.inference import Request
+from critic.playback import Playback
+from critic.protocol import LEGACY_ROLE as ROLE
 from critic.protocol import instructions
 from critic.references import screening_tools
 from critic.screening import Film
@@ -31,11 +32,19 @@ def audit(trial, video, drawn):
         raise RuntimeError("Review audit requires Python assertions enabled")
     film = Film(video, make_screen_lookup(drawn, video=video))
     result = read(trial / "result.json")
-    bound = screening_tools(film, trial, sha256(video), result.get("references_sha256"))
-    if result.get("format") == 2:
+    playback = Playback(**result["playback"]) if result.get("format") == 3 else None
+    bound = screening_tools(
+        film,
+        trial,
+        sha256(video),
+        result.get("references_sha256"),
+        playback=playback,
+        image_limit=result.get("limits", {}).get("images", 60),
+    )
+    if result.get("format") in (2, 3):
         from critic.replay import replay
 
-        return replay(trial, result, opening(video), bound)
+        return replay(trial, result, opening(video), bound, playback)
     tools = {fn.__name__: fn for fn in bound}
     if "references_sha256" in result:
         # Legacy trials used earlier descriptions. Check the entire new schema,

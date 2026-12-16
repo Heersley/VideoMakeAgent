@@ -12,7 +12,7 @@
 
 ## 当前可用的能力
 
-项目处于独立审片阶段。Director 在创作宿主中工作。渲染时可[记录实际绘制的文字](docs/TEXT_REVIEW.md)，供独立 Critic 查询。Critic 使用独立的 LangChain Harness，自主决定看哪些画面、查哪些文字、何时提交评语。它可以按本场编号保留、折叠和复看已取得的证据。首评封存后，Director 可以与 Critic 逐轮讨论。完整的自动创作流程仍在开发中。
+项目处于独立审片阶段。Director 在创作宿主中工作。渲染时可[记录实际绘制的文字](docs/TEXT_REVIEW.md)，供独立 Critic 查询。Critic 使用独立的 LangChain Harness，自主决定看哪些画面、[复听哪些片段](critic/README.md#playback)、查哪些文字、何时提交评语。它可以按本场编号保留、折叠和复看已取得的证据。首评封存后，Director 可以与 Critic 逐轮讨论。完整的自动创作流程仍在开发中。
 
 ## 从本地测试开始
 
@@ -30,8 +30,8 @@ $py = '.local/critic-env/Scripts/python.exe'
 ## 评审自己的第一部作品
 
 1. 准备恒定帧率视频和渲染时生成的 `drawn.json`，两者必须来自同一版本。建议把作品和运行记录保存在 `.local/` 下。
-2. 按[运行说明](critic/README.md)选择视觉 API、其他 LangChain 模型或隔离的 Codex App Server。真实推理会向所选服务发送图像与消息，请先确认材料可用范围。
-3. 在同一个终端中运行以下命令。首评从零张图片开始，使用只读工具获取证据。离线复核不再调用模型。
+2. 按[运行说明](critic/README.md)选择多模态 API、其他 LangChain 模型或隔离的 Codex App Server。真实推理会向所选服务发送选取的画面、声音与消息，请先确认材料可用范围。仅授权画面时，先设置 `$env:VMA_CRITIC_AUDIO = '0'`。
+3. 在同一个终端中运行以下命令。首评从无媒体附件的请求开始，使用只读工具获取证据。离线复核不再调用模型。
 
 ```powershell
 $batch = '.local/' + [guid]::NewGuid().ToString('N')
