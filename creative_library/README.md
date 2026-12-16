@@ -48,7 +48,7 @@ python -m creative_library view 1 --samples 12 --clip
 
 ### 换一台机器打开
 
-项目内的原片随项目移动。旧库中的 Windows 或 Linux 绝对路径在读取时对应到当前项目。项目外的原片保持原地索引。本机以其他名字看到同一目录时，在 `.local/paths.json` 写明对应关系。每台机器只采用与自身路径格式相符的目标，同一份文件可供 Windows 和 Linux 共用。
+需要长期使用的外部原片，先复制到项目的 `.local/creative/media/` 再导入，库中只记项目相对路径，项目不依赖其他目录。项目内的原片随项目移动。旧库中的 Windows 或 Linux 绝对路径在读取时对应到当前项目。项目外的原片保持原地索引。本机以其他名字看到同一目录时，在 `.local/paths.json` 写明对应关系。每台机器只采用与自身路径格式相符的目标，同一份文件可供 Windows 和 Linux 共用。
 
 ```json
 {"D:\\Media": ["/mnt/d/Media", "/srv/shared/Media"]}
