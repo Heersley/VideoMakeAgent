@@ -42,7 +42,8 @@ def active(folder):
 
 def _describe(value):
     if isinstance(value, Path):
-        return [str(value), value.stat().st_mtime_ns]
+        # A login kept in a system keychain has no file. Its location still counts.
+        return [str(value), value.stat().st_mtime_ns if value.exists() else None]
     if isinstance(value, (list, tuple)):
         return [_describe(item) for item in value]
     return value

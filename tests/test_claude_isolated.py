@@ -59,6 +59,8 @@ def answer():
     return item
 
 
+if (state / "stall").exists():
+    time.sleep(30)  # Never read stdin, so a large request blocks the writer.
 record(
     kind="start",
     argv=sys.argv[1:],
@@ -182,18 +184,22 @@ class ClaudeSessionTest(unittest.TestCase):
         return [row for row in rows if row["kind"] == kind]
 
     def test_review_keeps_one_session_and_appends_new_evidence(self):
+        # 0.2 s precedes the subtitle (0.5-2.5 s), so its picture always differs from 1 s.
+        # Repeating 1 s gives the identical picture, which is attached only once.
         self.answers(
+            act("inspect_frame", film="A", second=0.2),
             act("inspect_frame", film="A", second=1),
-            act("inspect_frame", film="A", second=2),
+            act("inspect_frame", film="A", second=1),
             final("独立结论"),
         )
         screen(self.batch, self.video, self.drawn)
         (start,), sent = self.log("start"), self.log("message")
         self.assertEqual({entry["pid"] for entry in sent}, {start["pid"]})
-        self.assertEqual([len(images(entry)) for entry in sent], [0, 1, 1])
+        self.assertEqual([len(images(entry)) for entry in sent], [0, 1, 1, 0])
         self.assertNotEqual(images(sent[1]), images(sent[2]))
+        self.assertIn("[附图 2]", texts(sent[3]))
         self.assertIn("作品编号 A", texts(sent[0]))
-        self.assertNotIn("作品编号 A", texts(sent[1]) + texts(sent[2]))
+        self.assertNotIn("作品编号 A", "".join(texts(entry) for entry in sent[1:]))
         for flag in cc.FLAGS:
             self.assertIn(flag, start["argv"])
         self.assertEqual(start["argv"][start["argv"].index("--model") + 1], "opus")
@@ -206,8 +212,8 @@ class ClaudeSessionTest(unittest.TestCase):
         self.assertFalse(Path(start["cwd"]).exists())
         rows = records(self.batch / "trial")
         self.assertEqual(rows[0]["start"], 0)
-        self.assertTrue(0 < rows[1]["start"] < rows[2]["start"])
-        self.assertEqual([r["images_sent"] for r in rows], [0, 1, 1])
+        self.assertTrue(0 < rows[1]["start"] < rows[2]["start"] < rows[3]["start"])
+        self.assertEqual([r["images_sent"] for r in rows], [0, 1, 1, 0])
         self.assertEqual(len({r["session_id"] for r in rows}), 1)
         self.assertEqual({r["generation"] for r in rows}, {1})
         audit(self.batch / "trial", self.video, self.drawn)
@@ -389,6 +395,64 @@ class ClaudeSessionTest(unittest.TestCase):
             self.one({"sleep": 3, "text": "{}"})
         self.assertEqual(self.one({"text": "```json\n{}\n```"}), "{}")
 
+    def test_deadline_covers_a_request_the_cli_never_reads(self):
+        (self.state / "stall").touch()
+        history = [{"role": "human", "content": ["x" * 4_000_000], "calls": []}]
+        request = Request("role", history, [], [], 0)
+        session = cc.ClaudeCode(self.command, "opus")
+        folder = self.batch / "blocked"
+        folder.mkdir()
+        started = time.monotonic()
+        with patch.object(cc, "TURN_SECONDS", 1), self.assertRaisesRegex(RuntimeError, "in time"):
+            session.complete(request, {}, folder)
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertIsNone(session.process)
+
+    def test_session_identifier_is_required_and_kept(self):
+        init = {
+            "type": "system", "subtype": "init", "session_id": "s1", "tools": [],
+            "mcp_servers": [], "model": "claude-opus-5-5", "permissionMode": "default",
+            "slash_commands": [], "apiKeySource": "none", "skills": [], "plugins": [],
+        }
+        reply = {"type": "assistant", "parent_tool_use_id": None, "session_id": "s1",
+                 "message": {"id": "m", "model": "claude-opus-5-5", "role": "assistant",
+                             "content": [{"type": "text", "text": "{}"}]}}
+        for changed in ({"session_id": None}, {"session_id": ""}, {"session_id": 7}):
+            with self.subTest(init=changed), self.assertRaisesRegex(
+                IsolationViolation, "without a session"
+            ):
+                cc.Stream().feed({**init, **changed})
+        for changed in ({"session_id": "s2"}, {"session_id": None}):
+            stream = cc.Stream()
+            stream.feed(init)
+            with self.subTest(event=changed), self.assertRaisesRegex(
+                IsolationViolation, "another session"
+            ):
+                stream.feed({**reply, **changed})
+        missing = {k: v for k, v in reply.items() if k != "session_id"}
+        stream = cc.Stream()
+        stream.feed(init)
+        with self.assertRaisesRegex(IsolationViolation, "another session"):
+            stream.feed(missing)
+        later = cc.Stream(init=init)
+        with self.assertRaisesRegex(IsolationViolation, "changed its session"):
+            later.feed({**init, "session_id": "s3"})
+
+    def test_login_location_changes_the_discussion_signature(self):
+        home = self.batch / "claude-home"
+        which = patch("shutil.which", return_value=__file__)
+        with patch.object(cc, "settings", REAL_SETTINGS), which:
+            before = worker.signature()
+            with patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(home)):
+                moved = worker.signature()
+                home.mkdir()
+                (home / ".credentials.json").write_text("{}", encoding="utf-8")
+                logged_in = worker.signature()
+                # Whole seconds: some shared drives ignore sub-second times.
+                os.utime(home / ".credentials.json", (1_000_000, 1_000_000))
+                refreshed = worker.signature()
+        self.assertEqual(len({before, moved, logged_in, refreshed}), 4)
+
     def test_output_between_turns_stops_the_review(self):
         stray = {"type": "assistant", "parent_tool_use_id": None,
                  "message": {"id": "late", "model": "claude-opus-5-5", "role": "assistant",
@@ -409,7 +473,9 @@ class ClaudeSessionTest(unittest.TestCase):
             cc._block({"type": "input_audio", "input_audio": {}})
         exe = "claude.exe"
         with patch.object(cc, "settings", REAL_SETTINGS), patch("shutil.which", return_value=exe):
-            expected = ("claude_isolated", ((str(Path(exe).absolute()),), "opus"))
+            login = Path(os.getenv("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+            command = (str(Path(exe).absolute()),)
+            expected = ("claude_isolated", (command, "opus", login / ".credentials.json"))
             self.assertEqual(settings(), expected)
             with patch("shutil.which", return_value=None), self.assertRaisesRegex(
                 RuntimeError, "Claude Code CLI"

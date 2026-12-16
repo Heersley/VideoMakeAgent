@@ -72,7 +72,9 @@ def settings():
     if not exe or (os.name == "nt" and Path(exe).suffix.lower() != ".exe"):
         raise RuntimeError("claude_isolated requires the native Claude Code CLI on PATH")
     model = os.getenv("VMA_CRITIC_CLAUDE_MODEL", "").strip() or None
-    return (str(Path(exe).absolute()),), model
+    # The login the CLI will use. Changing it must not reuse a running session.
+    home = Path(os.getenv("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    return (str(Path(exe).absolute()),), model, home / ".credentials.json"
 
 
 def _environment(root):
@@ -132,10 +134,7 @@ class Stream:
             self.init, self.session = event, event.get("session_id")
             return
         require(self.init is not None, "Missing Claude Code init event")
-        require(
-            event.get("session_id", self.session) == self.session,
-            "Claude Code event from another session",
-        )
+        require(event.get("session_id") == self.session, "Claude Code event from another session")
         if kind == "assistant":
             message = event.get("message")
             require(
@@ -198,6 +197,8 @@ class Stream:
         # Only the subscription login. An API key would bill another account.
         require(event.get("apiKeySource") == "none", "Claude Code is not using its login")
         require(isinstance(event.get("model"), str), "Claude Code did not report its model")
+        session = event.get("session_id")
+        require(isinstance(session, str) and session.strip(), "Claude Code init without a session")
         if self.cwd is not None:
             cwd = event.get("cwd")
             require(
@@ -282,6 +283,11 @@ class Process:
             self.stack.close()
             raise
         self.init = None
+        self.expired = False
+
+    def expire(self):
+        self.expired = True
+        self.proc.kill()
 
     def _pump(self):
         for line in self.proc.stdout:
@@ -291,8 +297,11 @@ class Process:
     def send(self, message):
         # Nothing may arrive between a result and the next message we send.
         require(self.init is None or self.events.empty(), "Claude Code spoke between turns")
-        self.proc.stdin.write((json.dumps(message, ensure_ascii=False) + "\n").encode())
-        self.proc.stdin.flush()
+        try:
+            self.proc.stdin.write((json.dumps(message, ensure_ascii=False) + "\n").encode())
+            self.proc.stdin.flush()
+        except OSError:
+            raise RuntimeError(self._stopped()) from None
 
     def receive(self, deadline):
         try:
@@ -300,10 +309,15 @@ class Process:
         except queue.Empty:
             raise RuntimeError("Claude Code did not finish the turn in time") from None
         if line is None:
-            self.errors.seek(0)
-            detail = self.errors.read().decode("utf-8", "replace").strip()[-300:]
-            raise RuntimeError(f"Claude Code exited: {detail or 'no message'}")
+            raise RuntimeError(self._stopped())
         return line
+
+    def _stopped(self):
+        if self.expired:
+            return "Claude Code did not finish the turn in time"
+        self.errors.seek(0)
+        detail = self.errors.read().decode("utf-8", "replace").strip()[-300:]
+        return f"Claude Code exited: {detail or 'no message'}"
 
     def _stop(self):
         proc = self.proc
@@ -325,8 +339,9 @@ class ClaudeCode:
 
     transport = TRANSPORT
 
-    def __init__(self, command, model=None):
-        self.command, self.requested = tuple(command), model
+    def __init__(self, command, model=None, login=None):
+        # The login location only identifies the configuration. The CLI reads it itself.
+        self.command, self.requested, self.login = tuple(command), model, login
         self.process = None
         self.generation = 0
         self.system = self.prefix = None
@@ -377,10 +392,12 @@ class ClaudeCode:
             info["media_sent"] = len(request.media) - request.media_start(start)
         process = self.process
         self.pending = True
+        deadline = time.monotonic() + TURN_SECONDS
+        timer = threading.Timer(TURN_SECONDS, process.expire)
+        timer.start()
         try:
             stream = Stream(cwd=process.cwd, requested=self.requested, init=process.init)
             process.send(message)
-            deadline = time.monotonic() + TURN_SECONDS
             with (folder / "events.jsonl").open("xb") as log:
                 while stream.result is None:
                     line = process.receive(deadline)
@@ -396,6 +413,9 @@ class ClaudeCode:
             # Never continue a conversation the Harness may not commit.
             self.discard()
             raise
+        finally:
+            timer.cancel()
+            timer.join()
         info.update(details)
         return answer
 
