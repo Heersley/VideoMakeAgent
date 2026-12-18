@@ -344,6 +344,15 @@ class LibraryTest(unittest.TestCase):
         self.assertEqual(len(self.cli("recall", "蓝色")), 3)
         self.assertFalse(self.cli("search", "蓝色"))
 
+    def test_recall_lists_every_preference(self):
+        with library(self.path, create=True) as db:
+            for n in range(12):
+                remember(db, "preference", "*", f"偏好 {n}", "user", confirmed=True)
+                remember(db, "experience", "cycle", f"经验 {n}", "evidence")
+        self.assertEqual(len(self.cli("recall", "--kind", "preference")), 12)
+        self.assertEqual(len(self.cli("recall", "--kind", "preference", "--limit", 3)), 3)
+        self.assertEqual(len(self.cli("recall", "--kind", "experience")), 10)
+
 
 if __name__ == "__main__":
     unittest.main()

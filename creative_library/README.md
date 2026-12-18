@@ -74,7 +74,7 @@ python -m creative_library recall --kind preference
 python -m creative_library recall --scope example-orbit --history
 ```
 
-每条记录要求来源。`preference` 额外要求调用者用 `--confirmed` 声明用户已确认，程序无法代替调用者核实原话。他人起草、用户认可后转达的文字，在来源中注明，不当作另一份独立的证据。经验写清经过和结果，不把一次的成败写成规则，把重新判断的空间留给以后的 Director。一般建议、版本选择和模型推断不会自动升级。独立确认后另建偏好，保留原证据。修订使用 `remember ... --supersedes 旧编号`，只允许同类型同范围。撤回用 `withdraw 旧编号 --source "撤回依据"`。默认只显示有效记录，`--history` 包括修订与撤回，时间为 UTC。撤回会保留历史，涉及敏感内容时要另行管理本机资料与备份。适用于当前任务的偏好是用户的要求，`recall --kind preference --limit 100` 列出全部偏好和范围。其他记录由 Director 自主决定是否查询、怎样理解、是否采纳。
+每条记录要求来源。`preference` 额外要求调用者用 `--confirmed` 声明用户已确认，程序无法代替调用者核实原话。他人起草、用户认可后转达的文字，在来源中注明，不当作另一份独立的证据。经验写清经过和结果，不把一次的成败写成规则，把重新判断的空间留给以后的 Director。一般建议、版本选择和模型推断不会自动升级。独立确认后另建偏好，保留原证据。修订使用 `remember ... --supersedes 旧编号`，只允许同类型同范围。撤回用 `withdraw 旧编号 --source "撤回依据"`。默认只显示有效记录，`--history` 包括修订与撤回，时间为 UTC。撤回会保留历史，涉及敏感内容时要另行管理本机资料与备份。适用于当前任务的偏好是用户的要求。开始创作时用 `recall --kind preference` 列出全部偏好和适用范围，由 Director 判断哪些适用。其他记录由 Director 自主决定是否查询、怎样理解、是否采纳。
 
 ## 给独立 Critic 开放参考
 
