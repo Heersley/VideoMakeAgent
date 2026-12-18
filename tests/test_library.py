@@ -346,12 +346,19 @@ class LibraryTest(unittest.TestCase):
 
     def test_recall_lists_every_preference(self):
         with library(self.path, create=True) as db:
-            for n in range(12):
+            for n in range(105):
                 remember(db, "preference", "*", f"偏好 {n}", "user", confirmed=True)
                 remember(db, "experience", "cycle", f"经验 {n}", "evidence")
-        self.assertEqual(len(self.cli("recall", "--kind", "preference")), 12)
+            self.assertEqual(len(recall(db, kind="preference")), 105)
+            self.assertEqual(len(recall(db)), 10)
+        listed = self.cli("recall", "--kind", "preference")
+        self.assertEqual(len(listed), 105)
+        self.assertEqual(listed[-1]["body"], "偏好 0")
+        self.assertEqual(len(self.cli("recall", "--kind", "preference", "--offset", 100)), 5)
         self.assertEqual(len(self.cli("recall", "--kind", "preference", "--limit", 3)), 3)
         self.assertEqual(len(self.cli("recall", "--kind", "experience")), 10)
+        with self.assertRaises(ValueError), library(self.path, readonly=True) as db:
+            recall(db, limit=101)
 
 
 if __name__ == "__main__":

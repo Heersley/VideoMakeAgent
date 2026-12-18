@@ -38,7 +38,10 @@ def withdraw(db, previous, source):
     ).lastrowid
 
 
-def recall(db, query="*", *, kind=None, scope=None, history=False, limit=10, offset=0):
+def recall(db, query="*", *, kind=None, scope=None, history=False, limit=None, offset=0):
+    """Ten notes unless told otherwise. Preferences are requirements, so all of them are listed."""
+    if limit is None and kind != "preference":
+        limit = 10
     key = work_key(scope) if scope else None
     rows = db.execute(
         f"""

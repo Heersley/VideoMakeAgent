@@ -78,9 +78,10 @@ def work_key(value):
 
 
 def rank(query, rows, fields, *, limit=10, offset=0):
-    """Rank small collections in memory. Only supplied fields participate, even for scoring."""
+    """Rank small collections in memory. Only supplied fields participate, even for scoring.
+    limit=None keeps every hit."""
     query = normalize(query)
-    if len(query) > 256 or not 1 <= limit <= 100 or not 0 <= offset:
+    if len(query) > 256 or not (limit is None or 1 <= limit <= 100) or not 0 <= offset:
         raise ValueError("Invalid search window")
     tokens = re.findall(r"[\u3400-\u9fff]+|[^\W\u3400-\u9fff_]+", query)
     terms = set()
@@ -100,7 +101,7 @@ def rank(query, rows, fields, *, limit=10, offset=0):
         if score or query == "*":
             hits.append((score, row))
     hits.sort(key=lambda hit: -hit[0])
-    return [row for _, row in hits[offset : offset + limit]]
+    return [row for _, row in hits[offset : None if limit is None else offset + limit]]
 
 
 def _metadata(data, fps, count):

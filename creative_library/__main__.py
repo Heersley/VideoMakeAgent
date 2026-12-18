@@ -68,9 +68,10 @@ def parser():
     notes.add_argument("--kind", choices=KINDS)
     notes.add_argument("--scope")
     notes.add_argument("--history", action="store_true")
+    find.add_argument("--limit", type=int, default=10)
+    notes.add_argument("--limit", type=int, help="default 10; preferences are listed in full")
     for p in (find, notes):
         p.add_argument("query", nargs="?", default="*")
-        p.add_argument("--limit", type=int, help="default 10; preferences are listed in full")
         p.add_argument("--offset", type=int, default=0)
     return command
 
@@ -78,9 +79,6 @@ def parser():
 def run(args):
     if args.action == "tags":
         return sorted(TAGS)
-    if args.action in ("search", "recall") and args.limit is None:
-        # A preference is a requirement: none may drop off the end of the list unnoticed.
-        args.limit = 100 if getattr(args, "kind", None) == "preference" else 10
     folder = args.root / "previews"
     if args.action == "survey":
         fps, count = timing(args.video)
