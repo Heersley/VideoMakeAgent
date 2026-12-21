@@ -144,7 +144,7 @@ python -m experiments.critic_007.audit "$batch/trial" cut.mp4 drawn.json
 
 用[单片入口](../experiments/critic_007/run.py)完成独立评审，写完 trial 下的原始消息、动作和评语后，程序在同一批次的 discussion 目录创建 SQLite 会话，记录首评文件、原片与绘字清单的 SHA-256。Director 在宿主侧通过本地命令调用[独立进程](dialogue.py)。沿用首评时的 Python 环境和批次目录。
 
-**Director 先读首评，自主决定是否沟通。** `--review` 校验封存材料并返回原评语，`--history` 读取讨论历史。两者都不会请求推理或创建对话轮次。Director 可以到此为止。
+**Director 先读首评，自主决定是否沟通。** `--review` 校验封存材料并返回原评语，`--history` 读取讨论历史。两者都不会请求推理或创建对话轮次。Director 可以到此为止。原片不在本机时，评语仍按自己的校验值核对后返回；继续讨论则必须有当时评审的原片。
 
 ```powershell
 python -m critic.dialogue "$batch/discussion" --review

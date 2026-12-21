@@ -224,10 +224,11 @@ class DialogueTest(unittest.TestCase):
     def test_missing_material_and_paths_outside_the_project(self):
         self.first_review()
         trial, video, drawn, saved = review_row(self.session)
+        foreign = "/nowhere/clip.mp4" if isinstance(Path(), PureWindowsPath) else r"Q:\nowhere\clip.mp4"
         for case, error in [
             ((trial, "../outside.mp4", drawn, saved), ValueError),
-            ((trial, video + ".missing", drawn, saved), FileNotFoundError),
-            ((str(PureWindowsPath("Q:/nowhere/clip.mp4")), video, drawn, saved), ValueError),
+            ((trial + ".missing", video, drawn, saved), FileNotFoundError),
+            ((foreign, video, drawn, saved), ValueError),
         ]:
             with self.subTest(case=case[:2]):
                 store_review(self.session, *case)
@@ -235,6 +236,20 @@ class DialogueTest(unittest.TestCase):
                     read_review(self.session)
         store_review(self.session, trial, video, drawn, saved)
         self.assertEqual(read_review(self.session), "independent finding")
+
+    def test_verdict_outlives_its_film_but_a_discussion_does_not(self):
+        self.first_review()
+        self.video.rename(self.video.with_name("clip_1080p.mp4"))
+        self.assertEqual(read_review(self.session), "independent finding")
+        with self.assertRaises(FileNotFoundError):
+            discuss(self.session, "after", model=Observer(responses=[]))
+        self.assertEqual(history(self.session), [])
+        for name in ("raw.md", "messages.json", "result.json", "evidence.json"):
+            original = (self.trial / name).read_bytes()
+            (self.trial / name).write_bytes(original + b" ")
+            with self.subTest(name), self.assertRaisesRegex(ValueError, "changed"):
+                read_review(self.session)
+            (self.trial / name).write_bytes(original)
 
     def test_reject_inconsistent_verdict(self):
         self.first_review()

@@ -25,7 +25,7 @@ from critic.protocol import DEFAULT_ACTION_BUDGET, DIALOGUE
 from critic.providers import SESSION_HOSTS
 from critic.references import screening_tools
 from critic.screening import Film
-from tools.locate import find, parse, record
+from tools.locate import PathUnresolved, SourceUnavailable, find, parse, record
 from tools.render_text import make_screen_lookup
 from tools.text_review import sha256
 
@@ -38,25 +38,31 @@ TURN_INDEX = """CREATE TABLE IF NOT EXISTS turn_evidence(
 TRIAL_FILES = ("messages.json", "raw.md", "result.json", "evidence.json")
 
 
-def _materials(trial, video, drawn):
-    """Digests of the sealed materials, keyed by what each one is used for."""
+def _verdict(trial, film):
+    """Digests of the verdict and its evidence. `film` is the digest of the reviewed video."""
     files = {name: trial / name for name in TRIAL_FILES[:3]}
     result = json.loads((trial / "result.json").read_bytes())
     if result.get("format") in (2, 3):
         files["evidence.json"] = trial / "evidence.json"
         verify_manifest(trial, messages_from_dict(json.loads(files["messages.json"].read_bytes())))
-    files.update(video=video, drawn=drawn)
     hashes = {role: sha256(p) for role, p in files.items()}
+    snapshot = result.get("references_sha256")
+    if snapshot is not None:
+        hashes["references_sha256"] = snapshot
+    load_snapshot(trial, film, snapshot)
+    return hashes
+
+
+def _materials(trial, video, drawn):
+    """Digests of the sealed materials, keyed by what each one is used for."""
+    film = {"video": sha256(video), "drawn": sha256(drawn)}
+    hashes = {**_verdict(trial, film["video"]), **film}
     try:
         bound = json.loads(drawn.read_bytes())["video_sha256"] == hashes["video"]
     except (ValueError, KeyError, TypeError):
         bound = False
     if not bound:
         raise ValueError("Review or media changed: draw record and video do not match")
-    snapshot = result.get("references_sha256")
-    if snapshot is not None:
-        hashes["references_sha256"] = snapshot
-    load_snapshot(trial, hashes["video"], snapshot)
     return hashes
 
 
@@ -144,9 +150,22 @@ def _verified_review(db):
 
 
 def read_review(folder):
-    """Read the sealed verdict without starting a turn or invoking a model."""
+    """Read the sealed verdict without starting a turn or invoking a model.
+
+    The original film of an old version may be gone once the work is finished. The verdict has
+    its own digests and stays readable. A discussion still needs the film that was reviewed.
+    """
     with closing(_connect(folder, readonly=True)) as db:
-        *_, messages = _verified_review(db)
+        try:
+            *_, messages = _verified_review(db)
+        except (SourceUnavailable, PathUnresolved):
+            t, v, d, saved = db.execute("SELECT * FROM review").fetchone()
+            hashes = _roles(t, v, d, json.loads(saved))
+            trial = find(t, directory=True)
+            film = {role: hashes[role] for role in ("video", "drawn")}
+            if {**_verdict(trial, film["video"]), **film} != hashes:
+                raise ValueError("Review or media changed") from None
+            messages = _load_review(trial)
         return messages[-1].content
 
 
