@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>创作库</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --page: #f6f6f4; --surface: #ffffff; --ink: #191919; --soft: #5f5f5f; --line: #deded9; --wash: #ecece8;
+  --experience: #257de0; --feedback: #f47230; --inference: #00b894;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #111111; --surface: #191919; --ink: #efefef; --soft: #a3a3a3; --line: #303030; --wash: #262626;
+    --experience: #338ced; --feedback: #e76624; --inference: #00a888;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; padding: 56px 24px 120px; background: var(--page); color: var(--ink);
+  font: 16px/1.75 "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+}
+main { max-width: 860px; margin: 0 auto; }
+h1 { margin: 0 0 12px; font-size: 32px; line-height: 1.3; font-weight: 650; }
+h2 { margin: 64px 0 8px; font-size: 22px; line-height: 1.4; font-weight: 650; }
+h3 { margin: 44px 0 0; font-size: 18px; font-weight: 650; }
+p { margin: 0; }
+.lede { max-width: 42em; }
+.lede + .lede { margin-top: 8px; }
+.meta, summary, .why, .count { font-size: 14px; color: var(--soft); }
+button, input, select, textarea { font: inherit; color: inherit; }
+button, select, input[type=search], textarea { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 6px 14px; }
+button { cursor: pointer; }
+button:disabled { opacity: .35; cursor: default; }
+button:hover, select:hover { border-color: var(--soft); }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+summary { cursor: pointer; width: fit-content; }
+details p { margin-top: 6px; font-size: 14px; color: var(--soft); white-space: pre-line; }
+
+.classes { display: grid; grid-template-columns: max-content 1fr; gap: 4px 20px; margin: 16px 0 20px; }
+.classes dt { font-weight: 600; }
+.classes dd { margin: 0; color: var(--soft); }
+
+.item { padding: 24px 0; border-bottom: 1px solid var(--line); }
+.item .body { margin: 4px 0 12px; font-size: 18px; line-height: 1.7; white-space: pre-line; }
+.why { margin-bottom: 12px; max-width: 48em; }
+.why b { color: var(--ink); font-weight: 600; }
+.item del { background: var(--wash); text-decoration-thickness: 1px; text-decoration-color: var(--soft); }
+.pick { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; padding: 0; border: 0; }
+.pick label { position: relative; cursor: pointer; }
+.pick input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.pick span { display: block; padding: 5px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.pick label:hover span { border-color: var(--soft); }
+.pick input:checked + span { background: var(--ink); border-color: var(--ink); color: var(--page); }
+.pick input:focus-visible + span { outline: 2px solid var(--ink); outline-offset: 2px; }
+.wording { display: block; margin-bottom: 12px; font-size: 14px; color: var(--soft); }
+.wording textarea { display: block; width: 100%; margin-top: 4px; padding: 10px 14px; font-size: 16px; line-height: 1.7; color: var(--ink); resize: vertical; }
+
+.legend { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 20px 0 8px; font-size: 14px; }
+.key { display: inline-block; width: 12px; height: 12px; margin-right: 6px; border-radius: 3px; vertical-align: -1px; }
+.experience { background: var(--experience); } .feedback { background: var(--feedback); } .inference { background: var(--inference); }
+.bar { display: grid; grid-template-columns: 11em 1fr 2em; gap: 12px; align-items: center; width: 100%; padding: 7px 8px; margin: 0 -8px; border: 0; border-radius: 6px; background: none; text-align: left; }
+.bar:hover, .bar[aria-pressed=true] { background: var(--wash); }
+.track { display: flex; gap: 2px; }
+.track i { height: 14px; }
+.track i:last-child { border-radius: 0 4px 4px 0; }
+.bar .total { text-align: right; }
+table { margin-top: 8px; border-collapse: collapse; font-size: 14px; }
+th, td { padding: 4px 20px 4px 0; border-bottom: 1px solid var(--line); text-align: right; font-weight: 400; }
+th:first-child { text-align: left; }
+#tip { position: fixed; z-index: 3; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font-size: 14px; line-height: 1.6; pointer-events: none; box-shadow: 0 4px 16px rgb(0 0 0 / .12); }
+#tip hr { display: inline-block; width: 14px; height: 3px; margin: 0 8px 0 0; border: 0; border-radius: 2px; vertical-align: 4px; }
+
+.filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 28px 0 4px; }
+.filters input[type=search] { flex: 1 1 12em; min-width: 0; }
+.filters button[aria-pressed=false] { color: var(--soft); background: none; }
+.filters button[aria-pressed=false] .key { opacity: .3; }
+.record { padding: 20px 0; border-bottom: 1px solid var(--line); }
+.record .body { margin: 4px 0 6px; white-space: pre-line; }
+.record.long:not(.open) .body { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; overflow: hidden; }
+.record .more { padding: 0; border: 0; background: none; font-size: 14px; color: var(--soft); text-decoration: underline; text-underline-offset: 3px; }
+.record .more:hover { color: var(--ink); }
+
+#done { position: fixed; inset: auto 0 0; z-index: 2; background: var(--surface); border-top: 1px solid var(--line); }
+#done > div { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; max-width: 908px; margin: 0 auto; padding: 12px 24px; }
+#done output { flex: 1; min-width: 12em; }
+#copy { background: var(--ink); border-color: var(--ink); color: var(--page); }
+[hidden] { display: none !important; }
+@media (max-width: 620px) {
+  body { padding: 32px 16px 150px; }
+  .bar { grid-template-columns: 7.5em 1fr 1.6em; gap: 8px; font-size: 14px; }
+  .classes { grid-template-columns: 1fr; gap: 0; } .classes dd { margin-bottom: 8px; }
+}
+@media print { #done, .filters, .pick, .more { display: none; } .record.long .body { display: block !important; } }
+</style>
+</head>
+<body>
+<main>
+<header>
+<h1>创作库</h1>
+<!--INTRO-->
+</header>
+<!--DRAFTS-->
+<!--PREFERENCES-->
+<!--REVISIONS-->
+<!--RECORDS-->
+</main>
+<div id="tip" role="tooltip" hidden></div>
+<div id="done" hidden><div>
+  <output aria-live="polite"></output>
+  <button type="button" id="agree">其余都同意</button>
+  <button type="button" id="copy">复制结果</button>
+</div></div>
+<script>
+const all = (q, from = document) => [...from.querySelectorAll(q)], one = q => document.querySelector(q);
+
+// choices: kept in this browser until they are pasted into the conversation
+const items = all(".item[data-id]"), bar = one("#done"), store = "creative-library-choices";
+const picked = i => i.querySelector("input:checked")?.value, words = i => i.querySelector("textarea");
+function result() {
+  const lines = items.filter(picked).map(i => {
+    const w = words(i), changed = w && picked(i) !== "撤回" && w.value.trim() && w.value.trim() !== w.dataset.now;
+    return `第 ${i.dataset.id} 条：${picked(i)}${changed ? `，改成“${w.value.trim()}”` : ""}`;
+  });
+  const open = items.filter(i => !picked(i)).map(i => i.dataset.id);
+  return ["我对创作库的决定：", ...lines, ...(open.length ? [`还没定：第 ${open.join("、")} 条`] : [])].join("\n");
+}
+function refresh() {
+  const n = items.filter(picked).length;
+  bar.querySelector("output").textContent = n ? `已定 ${n} 条，共 ${items.length} 条。复制后粘贴到对话里，写入前还会弹窗请你确认。` : `共 ${items.length} 条等你定。`;
+  one("#copy").disabled = !n;
+  try { localStorage.setItem(store, JSON.stringify(items.map(i => [i.dataset.id, picked(i), words(i)?.value]))); } catch {}
+}
+if (items.length) {
+  try {
+    for (const [id, choice, text] of JSON.parse(localStorage.getItem(store) || "[]")) {
+      const i = items.find(i => i.dataset.id === id); if (!i) continue;
+      all("input", i).forEach(r => r.checked = r.value === choice);
+      if (words(i) && text) words(i).value = text;
+    }
+  } catch {}
+  bar.hidden = false; refresh();
+  document.addEventListener("input", refresh);
+  one("#agree").onclick = () => { items.filter(i => !picked(i)).forEach(i => all("input", i).forEach(r => r.checked = r.value === i.dataset.advice)); refresh(); };
+  one("#copy").onclick = async () => {
+    const text = result();
+    try { await navigator.clipboard.writeText(text); }
+    catch { const t = document.createElement("textarea"); t.value = text; document.body.append(t); t.select(); document.execCommand("copy"); t.remove(); }
+    bar.querySelector("output").textContent = "已复制。回到对话里粘贴给我就行。";
+  };
+}
+
+// the records: filter by film, kind and words
+const records = all(".record"), film = one("#film"), find = one("#find"), kinds = all(".filters button"), bars = all(".bar"), tip = one("#tip");
+function show() {
+  const on = kinds.filter(k => k.getAttribute("aria-pressed") === "true").map(k => k.value), terms = find.value.toLowerCase().split(/\s+/).filter(Boolean);
+  let n = 0;
+  for (const r of records) {
+    const text = r.textContent.toLowerCase();
+    r.hidden = !(on.includes(r.dataset.kind) && (!film.value || r.dataset.film === film.value) && terms.every(t => text.includes(t)));
+    n += !r.hidden;
+  }
+  one(".count").textContent = `显示 ${n} 条，共 ${records.length} 条`;
+  bars.forEach(b => b.setAttribute("aria-pressed", b.value === film.value && !!film.value));
+}
+if (records.length) {
+  film.onchange = find.oninput = show;
+  kinds.forEach(k => k.onclick = () => { k.setAttribute("aria-pressed", k.getAttribute("aria-pressed") !== "true"); show(); });
+  bars.forEach(b => {
+    b.onclick = () => { film.value = film.value === b.value ? "" : b.value; show(); };
+    const near = (x, y) => { tip.style.left = Math.min(x + 14, innerWidth - tip.offsetWidth - 12) + "px"; tip.style.top = Math.min(y + 14, innerHeight - tip.offsetHeight - 12) + "px"; };
+    const open = (x, y) => {
+      tip.replaceChildren(b.firstElementChild.textContent, ...all("i", b).map(i => {
+        const row = document.createElement("div"), line = document.createElement("hr"), value = document.createElement("strong");
+        line.className = i.className; value.textContent = i.dataset.n; row.append(line, value, " " + i.dataset.name); return row;
+      }));
+      tip.hidden = false; near(x, y);
+    };
+    b.onpointerenter = e => open(e.clientX, e.clientY); b.onpointermove = e => near(e.clientX, e.clientY);
+    b.onfocus = () => { const r = b.getBoundingClientRect(); if (b.matches(":focus-visible")) open(r.left + 180, r.bottom - 8); };
+    b.onpointerleave = b.onblur = () => tip.hidden = true;
+  });
+  records.forEach(r => r.classList.add("long"));
+  records.forEach(r => {
+    const body = r.querySelector(".body");
+    if (body.scrollHeight <= body.clientHeight + 2) return r.classList.remove("long");
+    const more = document.createElement("button"); more.type = "button"; more.className = "more"; more.textContent = "展开全文";
+    more.onclick = () => { more.textContent = r.classList.toggle("open") ? "收起" : "展开全文"; };
+    body.after(more);
+  });
+  show();
+}
+</script>
+</body>
+</html>

@@ -79,8 +79,8 @@ class PlanTest(unittest.TestCase):
 
 class FindTest(unittest.TestCase):
     def setUp(self):
-        local = PROJECT / ".local"
-        local.mkdir(exist_ok=True)
+        local = PROJECT / ".local/tmp"
+        local.mkdir(parents=True, exist_ok=True)
         inside = tempfile.TemporaryDirectory(dir=local)
         outside = tempfile.TemporaryDirectory()
         for tmp in (inside, outside):
@@ -129,6 +129,32 @@ class FindTest(unittest.TestCase):
         source.write_bytes(b"edited")
         with self.assertRaisesRegex(SourceChanged, "changed"):
             locate(text, digest, roots=roots)
+
+    def test_film_sorted_into_another_folder(self):
+        root = self.outside / "project"
+        versions = {}
+        for name in ("title_V1", "title_V2"):
+            folder = root / "Film" / "12.23" / name
+            folder.mkdir(parents=True)
+            film, drawn = folder / "title.mp4", folder / "drawn.json"
+            film.write_bytes(name.encode())
+            drawn.write_text(json.dumps({"video_sha256": sha256(film)}))
+            versions[name] = film, drawn
+        film, drawn = versions["title_V2"]
+        old = "Film/2026-12-22_title_V2/"
+        self.assertEqual(locate(old + "title.mp4", sha256(film), root=root, roots=[]), film)
+        self.assertEqual(locate(old + "drawn.json", sha256(drawn), root=root, roots=[]), drawn)
+        self.assertEqual(locate("/srv/old/out/title.mp4", sha256(film), root=root, roots=[]), film)
+        with self.assertRaises(SourceUnavailable):
+            locate(old + "title.mp4", self.digest, root=root, roots=[])
+        with self.assertRaises(SourceUnavailable):
+            find(old + "title.mp4", root=root, roots=[])
+        digest = sha256(film)
+        film.write_bytes(b"edited")
+        with self.assertRaisesRegex(SourceChanged, "changed"):
+            locate(old + "title.mp4", digest, root=root, roots=[])
+        drawn.unlink()  # without its draw record a film is read itself
+        self.assertEqual(locate(old + "title.mp4", sha256(film), root=root, roots=[]), film)
 
     def test_first_existing_location_decides(self):
         # A matching copy later in the search order must not hide a changed file.

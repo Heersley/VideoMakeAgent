@@ -144,8 +144,8 @@ def records(root):
 @unittest.skipUnless(HAS_CHAIN, "requires LangChain")
 class ClaudeSessionTest(unittest.TestCase):
     def setUp(self):
-        Path(".local").mkdir(exist_ok=True)
-        self.batch = Path(self.enterContext(tempfile.TemporaryDirectory(dir=".local"))).resolve()
+        Path(".local/tmp").mkdir(parents=True, exist_ok=True)
+        self.batch = Path(self.enterContext(tempfile.TemporaryDirectory(dir=".local/tmp"))).resolve()
         self.video = self.batch / "media/clip.mp4"
         self.drawn = self.video.with_name("drawn.json")
         render(self.video.parent, False, ImageFont.load_default(size=32))
@@ -292,7 +292,7 @@ class ClaudeSessionTest(unittest.TestCase):
             p = subprocess.run(
                 [sys.executable, "-c", script, str(folder), "--message-critic", text,
                  "--request-id", key],
-                env=dict(os.environ, VMA_CRITIC_IDLE_SECONDS="4", PYTHONUTF8="1", **env),
+                env=dict(os.environ, VMA_CRITIC_IDLE_SECONDS="12", PYTHONUTF8="1", **env),
                 capture_output=True, check=False, encoding="utf8", timeout=60,
             )
             if fail:

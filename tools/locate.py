@@ -10,6 +10,9 @@ folder under another name, list it in `.local/paths.json`, for example:
 
 Each machine uses only the local folders written in its own path style. A folder of
 copies with the same layout works the same way, because the hash still has to match.
+
+Films are sorted into folders under `Film/`, and may be sorted again. One that has left its
+recorded place is found there by its name and content.
 """
 
 import json
@@ -108,8 +111,28 @@ def plan(text, *, root=PROJECT, roots=(), native=NATIVE):
     return found
 
 
-def find(text, *, directory=False, root=PROJECT, roots=None):
-    """Return the first candidate that exists. The caller must verify its content."""
+def _described(film):
+    """The digest that the draw record beside a film gives for it. Saves reading every large version."""
+    if film.suffix != ".mp4":
+        return None
+    try:
+        return json.loads(film.with_name("drawn.json").read_bytes())["video_sha256"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _filed(name, digest, root):
+    for path in sorted((Path(root) / "Film").rglob("*")):
+        if path.name == name and (_described(path) or sha256(path)) == digest:
+            return path
+    return None
+
+
+def find(text, *, directory=False, digest=None, root=PROJECT, roots=None):
+    """Return the first candidate that exists. The caller must verify its content.
+
+    With a digest, a film that was sorted into another folder under Film/ is found as well.
+    """
     candidates = plan(text, root=root, roots=mapping() if roots is None else roots)
     problems = []
     for candidate, folder, _ in candidates:
@@ -128,6 +151,9 @@ def find(text, *, directory=False, root=PROJECT, roots=None):
         if path.is_dir() != directory:
             raise SourceChanged(f"{text} changed: {path} is not the recorded kind of entry")
         return path
+    filed = _filed(parse(text).name, digest, root) if digest else None
+    if filed:
+        return filed
     known = [str(Path(c)) for c, _, inferred in candidates if not inferred]
     if known or problems:
         raise SourceUnavailable(
@@ -142,7 +168,7 @@ def find(text, *, directory=False, root=PROJECT, roots=None):
 
 def locate(text, digest, *, root=PROJECT, roots=None):
     """Return the recorded file only if its SHA-256 still matches."""
-    path = find(text, root=root, roots=roots)
+    path = find(text, digest=digest, root=root, roots=roots)
     if sha256(path) != digest:
         raise SourceChanged(f"{text} changed: {path} does not match the recorded SHA-256")
     return path

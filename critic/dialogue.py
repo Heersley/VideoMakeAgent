@@ -139,11 +139,22 @@ def history(folder):
         ]
 
 
-def _verified_review(db):
-    """Find the materials on this machine. The sealed digests decide, never the paths."""
+def _trial(folder, recorded):
+    """The review lies beside its discussion, also after the whole batch was moved or renamed."""
+    beside = Path(folder).resolve().parent / "trial"
+    return beside if beside.is_dir() else find(recorded, directory=True)
+
+
+def _verified_review(db, folder, *, search=True):
+    """Find the materials on this machine. The sealed digests decide, never the paths.
+
+    A film that was sorted into another folder is looked for there, unless only the verdict is wanted.
+    """
     t, v, d, saved = db.execute("SELECT * FROM review").fetchone()
     hashes = _roles(t, v, d, json.loads(saved))
-    trial, video, drawn = find(t, directory=True), find(v), find(d)
+    trial = _trial(folder, t)
+    video = find(v, digest=hashes.get("video") if search else None)
+    drawn = find(d, digest=hashes.get("drawn") if search else None)
     if _materials(trial, video, drawn) != hashes:
         raise ValueError("Review or media changed")
     return trial, video, drawn, hashes, _load_review(trial)
@@ -157,11 +168,11 @@ def read_review(folder):
     """
     with closing(_connect(folder, readonly=True)) as db:
         try:
-            *_, messages = _verified_review(db)
+            *_, messages = _verified_review(db, folder, search=False)
         except (SourceUnavailable, PathUnresolved):
             t, v, d, saved = db.execute("SELECT * FROM review").fetchone()
             hashes = _roles(t, v, d, json.loads(saved))
-            trial = find(t, directory=True)
+            trial = _trial(folder, t)
             film = {role: hashes[role] for role in ("video", "drawn")}
             if {**_verdict(trial, film["video"]), **film} != hashes:
                 raise ValueError("Review or media changed") from None
@@ -207,7 +218,7 @@ def message_critic(folder, message, *, model=None, limit=DEFAULT_ACTION_BUDGET, 
     with closing(_connect(folder, readonly=True)) as db:
         cached = _receipt(db, request_id, message)
         if cached:
-            _verified_review(db)
+            _verified_review(db, folder)
             return cached
     if model is None and os.getenv("VMA_CRITIC_BACKEND", "").strip() in SESSION_HOSTS:
         from critic.worker import exchange
@@ -256,7 +267,7 @@ def _restore(db, prior, store, *, legacy):
 def _exchange(folder, message, limit, request_id, bridge):
     """Use committed history only. No write lock while decoding media or waiting for a provider."""
     with closing(_connect(folder)) as db, db:
-        trial, video, drawn, hashes, prior = _verified_review(db)
+        trial, video, drawn, hashes, prior = _verified_review(db, folder)
         cached = _receipt(db, request_id, message)
         if cached:
             return cached

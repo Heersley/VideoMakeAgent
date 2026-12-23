@@ -50,13 +50,38 @@ python -m creative_library view 1 --samples 12 --clip
 
 ### 换一台机器打开
 
-需要长期使用的外部原片，先复制到项目的 `.local/creative/media/` 再导入，库中只记项目相对路径，项目不依赖其他目录。项目内的原片随项目移动。旧库中的 Windows 或 Linux 绝对路径在读取时对应到当前项目。项目外的原片保持原地索引。本机以其他名字看到同一目录时，在 `.local/paths.json` 写明对应关系。每台机器只采用与自身路径格式相符的目标，同一份文件可供 Windows 和 Linux 共用。
+需要长期使用的外部原片，先复制到项目的 `.local/creative/media/` 再导入，库中只记项目相对路径，项目不依赖其他目录。项目内的原片随项目移动，影片在 `Film/` 里换了文件夹也能按文件名和内容找到。旧库中的 Windows 或 Linux 绝对路径在读取时对应到当前项目。项目外的原片保持原地索引。本机以其他名字看到同一目录时，在 `.local/paths.json` 写明对应关系。每台机器只采用与自身路径格式相符的目标，同一份文件可供 Windows 和 Linux 共用。
 
 ```json
 {"D:\\Media": ["/mnt/d/Media", "/srv/shared/Media"]}
 ```
 
 目标也可以是按原目录结构存放的本地副本。按顺序第一个存在的位置必须与记录的哈希一致，否则停止，不改用其他看似相同的文件。两台机器共用一个片库时优先写映射。在找不到原位置的机器上重新导入，会把位置改成该机器的写法，镜头编号仍保留。报错分三类：没有映射且项目中没有对应文件（路径无法解析），已知位置不可访问（未挂载、缺失或无权限），内容与记录不一致。search、view 和 recall 以只读方式打开数据库，读取不改写旧库。
+
+## 写入前由用户确认
+
+`remember`、`classify`、`withdraw`、`import`、`approve`、`revoke` 会改动片库。无论由哪个 Agent 执行，它们都只在 `.local/creative/drafts/` 存一份草稿，片库不变。查询不受影响。Agent 先说清想写什么，再运行 `confirm`，宿主弹窗显示草稿原文，用户同意后才写入：
+
+```powershell
+python -m creative_library drafts
+python -m creative_library confirm 3
+python -m creative_library discard 3
+```
+
+弹窗由各宿主自己的钩子触发，共用脚本 [gate.py](gate.py)：
+
+| 宿主 | 设置 | 使用前 |
+|---|---|---|
+| Claude Code | [.claude/settings.json](../.claude/settings.json) | 无需操作 |
+| Codex | [.codex](../.codex/hooks.json) 里的 hooks.json、config.toml 和 rules/library.rules | 信任本项目，再用 `/hooks` 信任两个钩子 |
+| Antigravity | [.agents/hooks.json](../.agents/hooks.json) | 信任本项目文件夹。按官方文档编写，还没有在真机上试过 |
+
+- 写入前核对草稿与弹窗里显示的是否相同，变过就不写。
+- 用户想通览全库时，运行 `python -m creative_library page`，在片库目录生成一页 `创作库.html`，用浏览器打开。它只读片库，只留在本机。Director 可以在同一目录的 `page.json` 里写作品名和逐条看法，格式见 [page.py](page.py)，用户在页面上选好后复制回对话。选择本身不会写入片库，仍要走上面的确认。
+- 宿主没有钩子，或钩子没有启动时，`confirm` 拒绝写入并说明原因，草稿保留，换到有弹窗的宿主里照样能确认，不要让用户为此去终端敲命令。接入新宿主，在 gate.py 里补一种输出格式。
+- Codex 桌面版可以让另一个模型代为审批（Approve for me）。本项目的 config.toml 指定由用户审批，会话里手动选了代审则会盖过它，钩子分辨不出。写库前请选回 Ask for approval。
+- 哪些命令会改动片库，只在 [consent.py](consent.py) 的 `WRITES` 里写一处。其他命令以只读方式打开数据库。
+- 这道关卡防的是未经同意的写入，拦不住有意绕开命令、直接改数据库文件的程序。
 
 ## 有出处、可修正的记忆
 
@@ -74,7 +99,22 @@ python -m creative_library recall --kind preference
 python -m creative_library recall --scope example-orbit --history
 ```
 
-每条记录要求来源。`preference` 额外要求调用者用 `--confirmed` 声明用户已确认，程序无法代替调用者核实原话。他人起草、用户认可后转达的文字，在来源中注明，不当作另一份独立的证据。经验写清经过和结果，不把一次的成败写成规则，把重新判断的空间留给以后的 Director。一般建议、版本选择和模型推断不会自动升级。独立确认后另建偏好，保留原证据。修订使用 `remember ... --supersedes 旧编号`，只允许同类型同范围。撤回用 `withdraw 旧编号 --source "撤回依据"`。默认只显示有效记录，`--history` 包括修订与撤回，时间为 UTC。撤回会保留历史，涉及敏感内容时要另行管理本机资料与备份。适用于当前任务的偏好是用户的要求。开始创作时用 `recall --kind preference` 列出全部偏好和适用范围，由 Director 判断哪些适用。其他记录由 Director 自主决定是否查询、怎样理解、是否采纳。
+偏好分三类，归到哪一类由用户决定：
+
+| level | 类别 | 意思 |
+|---|---|---|
+| must | 底线 | 必须遵守 |
+| aim | 方向 | 只说追求什么、放开什么，不规定做法 |
+| may | 建议 | 可以不采纳，也不用解释 |
+
+```powershell
+python -m creative_library remember preference "成片 60 帧" --level must --scope "*" --source "用户原话和日期"
+python -m creative_library classify 12 may --source "用户改定的日期和说法"
+```
+
+`classify` 只改类别，原文和出处保留。
+
+每条记录要求来源。`preference` 是用户的长期偏好，提出前先把原句、类别、适用范围和依据讲给用户，单次评价记作 `feedback`。他人起草、用户认可后转达的文字，在来源中注明，不当作另一份独立的证据。经验写清经过和结果，不把一次的成败写成规则，把重新判断的空间留给以后的 Director。一般建议、版本选择和模型推断不会自动升级。独立确认后另建偏好，保留原证据。修订使用 `remember ... --supersedes 旧编号`，只允许同类型同范围。撤回用 `withdraw 旧编号 --source "撤回依据"`。默认只显示有效记录，`--history` 包括修订与撤回，时间为 UTC。撤回会保留历史，涉及敏感内容时要另行管理本机资料与备份。开始创作时用 `recall --kind preference` 列出全部偏好、类别和适用范围，由 Director 判断哪些适用。适用的底线是用户的要求。方向、建议和其他记录，由 Director 自主决定是否查询、怎样理解、是否采纳。
 
 ## 给独立 Critic 开放参考
 
@@ -93,8 +133,7 @@ python -m creative_library --root .local/demo-refs view 2 --clip
 完成[推理配置](../critic/README.md)后，可将该目录传给单片入口。真实推理会将被请求的标签、画面和本轮历史发送给所选服务。先确认待评作品与参考片段的授权范围。
 
 ```powershell
-$batch = '.local/' + [guid]::NewGuid().ToString('N')
-New-Item -ItemType Directory -Path $batch
+$batch = '.local/reviews/12.23/片名_V1'
 python -m experiments.critic_007.run $batch .local/cut.mp4 .local/drawn.json --references .local/demo-refs --work example-orbit
 python -m experiments.critic_007.audit "$batch/trial" .local/cut.mp4 .local/drawn.json
 ```

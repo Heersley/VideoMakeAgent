@@ -1,21 +1,26 @@
-"""Director's local video and memory tools. Outputs are private unless reviewed."""
+"""Director's local video and memory tools. Outputs are private unless reviewed.
+
+Commands that change the library only leave a draft; the user decides with `confirm`.
+"""
 
 import argparse
 import json
 import sqlite3
 from pathlib import Path
 
+from creative_library import consent, page
 from creative_library.access import TAGS, approve, revoke
 from creative_library.catalog import (
     DEFAULT_ROOT,
     ingest,
     library,
+    prepare,
     read_json,
     search,
     shot,
 )
 from creative_library.media import contact_sheet, excerpt, interval, timing
-from creative_library.memory import KINDS, recall, remember, withdraw
+from creative_library.memory import KINDS, LEVELS, classify, recall, remember, withdraw
 
 
 def parser():
@@ -58,12 +63,24 @@ def parser():
     )
     add_note.add_argument("--source", required=True)
     add_note.add_argument(
-        "--confirmed", action="store_true", help="user explicitly confirmed this preference"
+        "--confirmed", action="store_true", help=argparse.SUPPRESS  # agreeing is the user's part, see consent.py
     )
     add_note.add_argument("--supersedes", type=int)
+    add_note.add_argument("--level", choices=LEVELS, help="of a preference: must be kept, an aim, or may be ignored")
+    sort = sub.add_parser("classify", help="change how far a preference binds, not its words")
+    sort.add_argument("id", type=int)
+    sort.add_argument("level", choices=LEVELS)
+    sort.add_argument("--source", required=True)
     drop = sub.add_parser("withdraw", help="retire a note and keep its history")
     drop.add_argument("id", type=int)
     drop.add_argument("--source", required=True)
+    sub.add_parser("drafts", help="list changes that wait for the user")
+    settle = sub.add_parser("confirm", help="write drafts once the user has agreed; the agent's host asks them")
+    settle.add_argument("draft", type=int, nargs="*", help="default: all that wait")
+    settle.add_argument("--shown", help=argparse.SUPPRESS)  # added by the hook once the user has agreed
+    scrap = sub.add_parser("discard", help="throw drafts away unwritten")
+    scrap.add_argument("draft", type=int, nargs="+")
+    sub.add_parser("page", help="show the whole library to its owner as a local HTML page")
     notes = sub.add_parser("recall", help="retrieve notes, optionally including earlier revisions")
     notes.add_argument("--kind", choices=KINDS)
     notes.add_argument("--scope")
@@ -76,7 +93,90 @@ def parser():
     return command
 
 
+def change(db, args):
+    """Carries out one command that writes. Only reached with the user's consent, or on a copy in memory."""
+    match args.action:
+        case "approve":
+            approve(db, args.shot, args.tags, args.evidence)
+            return {"approved": args.shot}
+        case "revoke":
+            revoke(db, args.shot)
+            return {"revoked": args.shot}
+        case "import":
+            return ingest(db, Path(args.video), read_json(args.manifest), replace=args.replace)
+        case "remember":
+            sure = args.kind == "preference"
+            if args.confirmed and not sure:
+                raise ValueError("Only a preference is confirmed by the user")
+            note = args.kind, args.scope, args.body, args.source
+            return {"id": remember(db, *note, confirmed=sure, supersedes=args.supersedes, level=args.level)}
+        case "classify":
+            return {"id": classify(db, args.id, args.level, args.source)}
+        case "withdraw":
+            return {"id": withdraw(db, args.id, args.source)}
+
+
+def touched(db, args):
+    """What the change is about, quoted for the user."""
+    match args.action:
+        case "import":
+            manifest = read_json(args.manifest)
+            return f"{manifest.get('title')}，{len(manifest.get('shots') or [1])} 段"
+        case "approve" | "revoke":
+            r = db.execute("SELECT * FROM shots JOIN videos USING(digest) WHERE id=?", (args.shot,)).fetchone()
+            return f"{r['title']}，{r['first'] / r['fps']:.1f}–{r['stop'] / r['fps']:.1f} 秒，{r['description']}"
+        case "remember" | "classify" | "withdraw":
+            old = args.supersedes if args.action == "remember" else args.id
+            row = db.execute("SELECT body FROM memories WHERE id=?", (old,)).fetchone()
+            return row and row["body"]
+
+
+def draft(args):
+    """Tries the change on a copy in memory, so that a draft the user sees can also be carried out."""
+    if args.action == "import":
+        about = touched(None, args)
+        timing(args.video)
+    else:
+        copy = sqlite3.connect(":memory:")
+        copy.row_factory = sqlite3.Row
+        if args.action != "remember" or (args.root / "catalog.sqlite").is_file():
+            with library(args.root, readonly=True) as db:
+                db.backup(copy)
+        prepare(copy)
+        change(copy, args)
+        about = touched(copy, args)
+        copy.close()
+    words = {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items() if k not in ("root", "action")}
+    kept = consent.propose(args.root, args.action, words, about)
+    return {
+        "draft": kept["id"],
+        "written": False,
+        "shown_to_user": consent.describe(kept),
+        "next": f"The user decides: python -m creative_library confirm {kept['id']}",
+    }
+
+
+def settle(args):
+    done = []
+    for kept in consent.accepted(args.root, consent.waiting(args.root, args.draft), args.shown):
+        what = argparse.Namespace(root=args.root, action=kept["action"], **kept["args"])
+        with library(args.root, create=what.action in ("import", "remember")) as db:
+            done.append({"draft": kept["id"], "written": True, **change(db, what)})
+        consent.drop(args.root, kept)
+    return done
+
+
 def run(args):
+    if args.action in consent.WRITES:
+        return draft(args)
+    if args.action == "confirm":
+        return settle(args)
+    if args.action == "drafts":
+        return [consent.describe(d) for d in consent.waiting(args.root)]
+    if args.action == "discard":
+        for kept in consent.waiting(args.root, args.draft):
+            consent.drop(args.root, kept)
+        return {"discarded": args.draft}
     if args.action == "tags":
         return sorted(TAGS)
     folder = args.root / "previews"
@@ -85,25 +185,13 @@ def run(args):
         first, stop = interval(
             args.start, args.end if args.end is not None else count / fps, fps, count
         )
-        page = contact_sheet(args.video, first, stop, args.samples)
+        sheet = contact_sheet(args.video, first, stop, args.samples)
         folder.mkdir(parents=True, exist_ok=True)
         output = folder / f"survey-{args.video.stem}-{first}-{stop}.jpg"
-        page.save(output, quality=94)
+        sheet.save(output, quality=94)
         return {"duration": count / fps, "frames": count, "fps": fps, "sheet": str(output)}
-    with library(
-        args.root,
-        create=args.action in ("import", "remember"),
-        readonly=args.action in ("search", "view", "recall"),
-    ) as db:
+    with library(args.root, readonly=True) as db:
         match args.action:
-            case "approve":
-                approve(db, args.shot, args.tags, args.evidence)
-                return {"approved": args.shot}
-            case "revoke":
-                revoke(db, args.shot)
-                return {"revoked": args.shot}
-            case "import":
-                return ingest(db, args.video, read_json(args.manifest), replace=args.replace)
             case "search":
                 return search(db, args.query, work=args.work, limit=args.limit, offset=args.offset)
             case "view":
@@ -126,20 +214,8 @@ def run(args):
                         excerpt(*span, clip)
                     result["silent_clip"] = str(clip)
                 return result
-            case "remember":
-                return {
-                    "id": remember(
-                        db,
-                        args.kind,
-                        args.scope,
-                        args.body,
-                        args.source,
-                        confirmed=args.confirmed,
-                        supersedes=args.supersedes,
-                    )
-                }
-            case "withdraw":
-                return {"id": withdraw(db, args.id, args.source)}
+            case "page":
+                return {"page": str(page.write(args.root, db))}
             case "recall":
                 return recall(
                     db,

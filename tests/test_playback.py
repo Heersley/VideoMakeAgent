@@ -82,8 +82,8 @@ def description(blocks):
 @unittest.skipUnless(HAS_CHAIN, "requires LangChain")
 class PlaybackTest(unittest.TestCase):
     def setUp(self):
-        Path(".local").mkdir(exist_ok=True)
-        self.batch = Path(self.enterContext(tempfile.TemporaryDirectory(dir=".local"))).resolve()
+        Path(".local/tmp").mkdir(parents=True, exist_ok=True)
+        self.batch = Path(self.enterContext(tempfile.TemporaryDirectory(dir=".local/tmp"))).resolve()
         self.trial = self.batch / "trial"
         self.discussion = self.batch / "discussion"
         self.enterContext(

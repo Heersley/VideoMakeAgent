@@ -71,8 +71,8 @@ def as_older_seal(folder, old_root):
 @unittest.skipUnless(HAS_CHAIN, "requires LangChain")
 class DialogueTest(unittest.TestCase):
     def setUp(self):
-        local = Path(".local")
-        local.mkdir(exist_ok=True)
+        local = Path(".local/tmp")
+        local.mkdir(parents=True, exist_ok=True)
         tmp = tempfile.TemporaryDirectory(dir=local)
         self.addCleanup(tmp.cleanup)
         self.batch = Path(tmp.name)
@@ -225,17 +225,34 @@ class DialogueTest(unittest.TestCase):
         self.first_review()
         trial, video, drawn, saved = review_row(self.session)
         foreign = "/nowhere/clip.mp4" if isinstance(Path(), PureWindowsPath) else r"Q:\nowhere\clip.mp4"
-        for case, error in [
-            ((trial, "../outside.mp4", drawn, saved), ValueError),
-            ((trial + ".missing", video, drawn, saved), FileNotFoundError),
-            ((foreign, video, drawn, saved), ValueError),
-        ]:
-            with self.subTest(case=case[:2]):
-                store_review(self.session, *case)
+        store_review(self.session, trial, "../outside.mp4", drawn, saved)
+        with self.assertRaises(ValueError):
+            read_review(self.session)
+        self.trial.rename(self.batch / "elsewhere")
+        for recorded, error in [(trial, FileNotFoundError), (foreign, ValueError)]:
+            with self.subTest(recorded=recorded):
+                store_review(self.session, recorded, video, drawn, saved)
                 with self.assertRaises(error):
                     read_review(self.session)
+        (self.batch / "elsewhere").rename(self.trial)
         store_review(self.session, trial, video, drawn, saved)
         self.assertEqual(read_review(self.session), "independent finding")
+
+    def test_batch_can_be_renamed(self):
+        self.first_review()
+        database = (self.session / "dialogue.sqlite").read_bytes()
+        renamed = self.batch / "12.23" / "title_V1"
+        renamed.mkdir(parents=True)
+        self.trial.rename(renamed / "trial")
+        self.session.rename(renamed / "discussion")
+        self.assertEqual(read_review(renamed / "discussion"), "independent finding")
+        self.assertEqual((renamed / "discussion/dialogue.sqlite").read_bytes(), database)
+        model = Observer(responses=[AIMessage(content='{"final":"still here"}')])
+        self.assertEqual(discuss(renamed / "discussion", "next", model=model)["critic"], "still here")
+        raw = renamed / "trial/raw.md"
+        raw.write_bytes(raw.read_bytes() + b" ")
+        with self.assertRaisesRegex(ValueError, "changed"):
+            read_review(renamed / "discussion")
 
     def test_verdict_outlives_its_film_but_a_discussion_does_not(self):
         self.first_review()

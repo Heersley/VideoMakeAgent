@@ -194,7 +194,7 @@ def exchange(folder, message, limit, request_id):
         from critic.dialogue import _connect, _receipt, _verified_review
 
         with closing(_connect(folder, readonly=True)) as history:
-            _verified_review(history)
+            _verified_review(history, folder)
             saved = _receipt(history, request_id, message)
             if saved:
                 return saved

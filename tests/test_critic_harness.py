@@ -33,8 +33,8 @@ if HAS_CHAIN:
 @unittest.skipUnless(HAS_CHAIN, "install critic/requirements.txt for harness tests")
 class HarnessTest(unittest.TestCase):
     def setUp(self):
-        root = Path(__file__).resolve().parents[1] / ".local"
-        root.mkdir(exist_ok=True)
+        root = Path(__file__).resolve().parents[1] / ".local/tmp"
+        root.mkdir(parents=True, exist_ok=True)
         tmp = tempfile.TemporaryDirectory(dir=root)
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)

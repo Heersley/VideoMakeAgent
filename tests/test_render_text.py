@@ -10,8 +10,8 @@ from tools.text_review import report
 
 class RenderTextTest(unittest.TestCase):
     def setUp(self):
-        root = Path(__file__).resolve().parents[1] / ".local"
-        root.mkdir(exist_ok=True)
+        root = Path(__file__).resolve().parents[1] / ".local/tmp"
+        root.mkdir(parents=True, exist_ok=True)
         tmp = tempfile.TemporaryDirectory(dir=root)
         self.addCleanup(tmp.cleanup)
         self.script = Path(tmp.name) / "script.json"

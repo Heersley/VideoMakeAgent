@@ -31,8 +31,8 @@ class TextReview(unittest.TestCase):
             validate([])
 
     def test_script_alone_does_not_confirm_render(self):
-        root = Path(__file__).resolve().parents[1] / ".local"
-        root.mkdir(exist_ok=True)
+        root = Path(__file__).resolve().parents[1] / ".local/tmp"
+        root.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=root) as tmp:
             source = Path(tmp) / "timeline.json"
             source.write_text(json.dumps([dict(start=0, end=3, text="hello", kind="narration")]))

@@ -39,6 +39,13 @@ CREATE TABLE IF NOT EXISTS approvals (
 """
 
 
+def prepare(db):
+    """Brings a library that is about to change up to this version. Reading takes an older one as it is."""
+    db.executescript(SCHEMA)
+    if "level" not in [column[1] for column in db.execute("PRAGMA table_info(memories)")]:
+        db.execute("ALTER TABLE memories ADD COLUMN level TEXT CHECK (level IN ('must','aim','may'))")
+
+
 @contextmanager
 def library(root=DEFAULT_ROOT, *, create=False, readonly=False):
     """Read-only use neither writes rows nor adds tables to an older catalog."""
@@ -56,7 +63,7 @@ def library(root=DEFAULT_ROOT, *, create=False, readonly=False):
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys = ON")
         if not readonly:
-            db.executescript(SCHEMA)
+            prepare(db)
         with db:
             yield db
     finally:

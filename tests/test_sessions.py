@@ -128,8 +128,8 @@ def records(root):
 @unittest.skipUnless(HAS_CHAIN and shutil.which("codex"), "requires local Codex CLI and LangChain")
 class AppServerTest(unittest.TestCase):
     def setUp(self):
-        Path(".local").mkdir(exist_ok=True)
-        self.batch = Path(self.enterContext(tempfile.TemporaryDirectory(dir=".local"))).resolve()
+        Path(".local/tmp").mkdir(parents=True, exist_ok=True)
+        self.batch = Path(self.enterContext(tempfile.TemporaryDirectory(dir=".local/tmp"))).resolve()
         self.video = self.batch / "media/clip.mp4"
         self.drawn = self.video.with_name("drawn.json")
         render(self.video.parent, False, ImageFont.load_default(size=32))
@@ -507,8 +507,8 @@ class BoundaryTest(unittest.TestCase):
                     srv._turn({"input": []}, {}, io.StringIO())
 
     def test_alternative_provider_and_idempotent_messages(self):
-        Path(".local").mkdir(exist_ok=True)
-        batch = Path(self.enterContext(tempfile.TemporaryDirectory(dir=".local"))).resolve()
+        Path(".local/tmp").mkdir(parents=True, exist_ok=True)
+        batch = Path(self.enterContext(tempfile.TemporaryDirectory(dir=".local/tmp"))).resolve()
         video = batch / "media/clip.mp4"
         drawn = video.with_name("drawn.json")
         folder = batch / "discussion"

@@ -1,6 +1,7 @@
 """Director-only notes. Corrections retain the original evidence and type."""
 
 from creative_library.catalog import rank, text, work_key
+from creative_library.consent import LEVELS
 
 KINDS = ("preference", "feedback", "experience", "inference")
 ACTIVE = "NOT EXISTS (SELECT 1 FROM memories n WHERE n.supersedes=m.id) AND m.withdrawn=0"
@@ -13,10 +14,12 @@ def _current(db, previous):
     return row
 
 
-def remember(db, kind, scope, body, source, *, confirmed=False, supersedes=None):
+def remember(db, kind, scope, body, source, *, confirmed=False, supersedes=None, level=None):
     """Explicit attestation is required for durable preferences, including changes."""
     if kind not in KINDS or (kind == "preference") != (confirmed is True):
         raise ValueError("Only a user-confirmed preference takes --confirmed")
+    if (kind == "preference") != (level in LEVELS):
+        raise ValueError("A preference, and nothing else, needs a level: must, aim or may. The user decides which")
     scope = work_key(scope)
     if scope == "*" and kind != "preference":
         raise ValueError("Give this observation a specific context")
@@ -25,9 +28,20 @@ def remember(db, kind, scope, body, source, *, confirmed=False, supersedes=None)
         if previous["kind"] != kind or previous["scope"] != scope:
             raise ValueError("Corrections cannot change type or scope")
     return db.execute(
-        "INSERT INTO memories(kind,scope,body,source,supersedes) VALUES(?,?,?,?,?)",
-        (kind, scope, text(body), text(source), supersedes),
+        "INSERT INTO memories(kind,scope,body,source,supersedes,level) VALUES(?,?,?,?,?,?)",
+        (kind, scope, text(body), text(source), supersedes, level),
     ).lastrowid
+
+
+def classify(db, previous, level, source):
+    """Changes only how far a preference binds. Its words stay, and so does the evidence for them."""
+    row = _current(db, previous)
+    if row["kind"] != "preference" or row["level"] == level:
+        raise ValueError("Only a preference has a level, and this changes it to another one")
+    evidence = f"{row['source']}\n定为{LEVELS[level][0]}：{text(source)}"
+    return remember(
+        db, row["kind"], row["scope"], row["body"], evidence, confirmed=True, supersedes=previous, level=level
+    )
 
 
 def withdraw(db, previous, source):
@@ -39,7 +53,7 @@ def withdraw(db, previous, source):
 
 
 def recall(db, query="*", *, kind=None, scope=None, history=False, limit=None, offset=0):
-    """Ten notes unless told otherwise. Preferences are requirements, so all of them are listed."""
+    """Ten notes unless told otherwise. Preferences are listed in full, each with how far it binds."""
     if limit is None and kind != "preference":
         limit = 10
     key = work_key(scope) if scope else None
@@ -51,4 +65,5 @@ def recall(db, query="*", *, kind=None, scope=None, history=False, limit=None, o
     """,
         (kind, kind, key, key, history),
     )
-    return rank(query, map(dict, rows), {"body": 3, "scope": 1}, limit=limit, offset=offset)
+    notes = ({"level": None, **dict(row)} for row in rows)  # a library from before there were levels has none
+    return rank(query, notes, {"body": 3, "scope": 1}, limit=limit, offset=offset)

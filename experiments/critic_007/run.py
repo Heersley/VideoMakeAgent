@@ -74,10 +74,12 @@ def screen(batch, video, drawn, *, references=None, work=None, model=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    for key in ("batch", "video", "drawn"):
+    parser.add_argument("batch", type=Path, help="a new folder, such as .local/reviews/12.23/片名_V1")
+    for key in ("video", "drawn"):
         parser.add_argument(key, type=Path)
     parser.add_argument("--references", type=Path, help="library root for approved external shots")
     parser.add_argument("--work", help="shared work ID of all versions of the target")
     args = parser.parse_args()
     settings()
+    args.batch.mkdir(parents=True, exist_ok=True)
     screen(args.batch.resolve(), args.video, args.drawn, references=args.references, work=args.work)

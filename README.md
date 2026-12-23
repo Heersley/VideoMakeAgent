@@ -42,8 +42,7 @@ $py = '.local/critic-env/Scripts/python.exe'
 3. 在同一个终端中运行以下命令。首评从无媒体附件的请求开始，使用只读工具获取证据。离线复核不再调用模型。
 
 ```powershell
-$batch = '.local/' + [guid]::NewGuid().ToString('N')
-New-Item -ItemType Directory -Path $batch
+$batch = '.local/reviews/片名_V1'
 & $py -m experiments.critic_007.run $batch .local/cut.mp4 .local/drawn.json
 & $py -m experiments.critic_007.audit "$batch/trial" .local/cut.mp4 .local/drawn.json
 Get-Content "$batch/trial/raw.md" -Encoding utf8

@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from creative_library import consent
 from creative_library.__main__ import parser, run
 from creative_library.access import approve, freeze, load_snapshot, revoke
 from creative_library.catalog import ingest, library, search, shot
@@ -49,15 +50,21 @@ def manifest(**fields):
 
 class LibraryTest(unittest.TestCase):
     def setUp(self):
-        Path(".local").mkdir(exist_ok=True)
-        tmp = tempfile.TemporaryDirectory(dir=".local")
+        Path(".local/tmp").mkdir(parents=True, exist_ok=True)
+        tmp = tempfile.TemporaryDirectory(dir=".local/tmp")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.video = stripe_movie(self.root / "样片.mp4")
         self.path = self.root / "data"
 
     def cli(self, *args):
-        return run(parser().parse_args(["--root", str(self.path), *map(str, args)]))
+        """Runs a command. A change is only a draft until the user agrees, which the tests do here."""
+        result = run(parser().parse_args(["--root", str(self.path), *map(str, args)]))
+        if args[0] not in consent.WRITES:
+            return result
+        seen = consent.digest(consent.waiting(self.path, [result["draft"]]))
+        (done,) = self.cli("confirm", result["draft"], "--shown", seen)
+        return done
 
     def test_survey_ingest_search_view(self):
         summary = self.cli("survey", self.video, "--samples", 3)
@@ -304,16 +311,23 @@ class LibraryTest(unittest.TestCase):
         with library(self.path, create=True) as db:
             ingest(db, self.video, manifest())
             remember(db, "experience", "cycle", "蓝色", "evidence")
+            remember(db, "preference", "*", "绿色", "user", confirmed=True, level="may")
             db.execute("DROP TABLE approvals")
+            db.execute("ALTER TABLE memories DROP COLUMN level")
         catalog = self.path / "catalog.sqlite"
         before = catalog.read_bytes()
         self.assertEqual(len(self.cli("search", "*")), 1)
         self.assertTrue(self.cli("view", 1, "--samples", 2)["sheet"])
         self.assertEqual(len(self.cli("recall", "蓝色")), 1)
+        levels = lambda: [m["level"] for m in self.cli("recall", "--kind", "preference")]
+        self.assertEqual(levels(), [None])  # nobody has sorted it yet, so it is still listed
         self.assertEqual(catalog.read_bytes(), before)
         with library(self.path, readonly=True) as db:
             with self.assertRaises(Exception):
                 db.execute("INSERT INTO memories(kind,scope,body,source) VALUES (1,2,3,4)")
+        self.cli("classify", 2, "aim", "--source", "用户选定")
+        self.assertEqual(levels(), ["aim"])
+        self.assertEqual(len(self.cli("recall", "--history")), 3)
 
     def test_memory_separation_and_correction(self):
         with library(self.path, create=True) as db:
@@ -326,12 +340,16 @@ class LibraryTest(unittest.TestCase):
                 remember(db, "inference", "*", "蓝色", "guess")
             with self.assertRaises(ValueError):
                 remember(db, "inference", "cycle", "蓝色", "guess", confirmed=True)
-            with self.assertRaises(ValueError):
-                remember(db, "preference", "cycle", "蓝色", "user", confirmed=True, supersedes=1)
-            first = remember(db, "preference", "*", "蓝色", "user", confirmed=True)
-            second = remember(
-                db, "preference", "*", "绿色", "user edit", supersedes=first, confirmed=True
-            )
+            agreed = {"confirmed": True, "level": "must"}
+            with self.assertRaisesRegex(ValueError, "type or scope"):
+                remember(db, "preference", "cycle", "蓝色", "user", supersedes=1, **agreed)
+            for level in (None, "always"):
+                with self.assertRaisesRegex(ValueError, "The user decides"):
+                    remember(db, "preference", "*", "蓝色", "user", confirmed=True, level=level)
+            with self.assertRaisesRegex(ValueError, "The user decides"):
+                remember(db, "experience", "cycle", "蓝色", "evidence", level="must")
+            first = remember(db, "preference", "*", "蓝色", "user", **agreed)
+            second = remember(db, "preference", "*", "绿色", "user edit", supersedes=first, **agreed)
             self.assertEqual([m["id"] for m in recall(db, scope="*")], [second])
             self.assertEqual(
                 [m["id"] for m in recall(db, scope="*", history=True)], [second, first]
@@ -344,10 +362,25 @@ class LibraryTest(unittest.TestCase):
         self.assertEqual(len(self.cli("recall", "蓝色")), 3)
         self.assertFalse(self.cli("search", "蓝色"))
 
+    def test_every_preference_says_how_far_it_binds(self):
+        with library(self.path, create=True) as db:
+            for body, level in (("面向观众", "aim"), ("可以用真实影像", "may"), ("成片 60 帧", "must")):
+                remember(db, "preference", "*", body, "用户原话", confirmed=True, level=level)
+            remember(db, "experience", "cycle", "先做小样", "样片")
+        listed = lambda: {m["body"]: m["level"] for m in self.cli("recall", "--kind", "preference")}
+        self.assertEqual(listed(), {"成片 60 帧": "must", "可以用真实影像": "may", "面向观众": "aim"})  # none is held back
+        for wrong in ((1, "aim"), (4, "may"), (9, "may")):
+            with self.subTest(wrong), self.assertRaises(ValueError):
+                self.cli("classify", *wrong, "--source", "用户选定")
+        new = self.cli("classify", 1, "may", "--source", "用户选定")["id"]
+        self.assertEqual(listed()["面向观众"], "may")
+        moved = self.cli("recall", "面向观众")[0]
+        self.assertEqual((moved["id"], moved["supersedes"], moved["source"]), (new, 1, "用户原话\n定为建议：用户选定"))
+
     def test_recall_lists_every_preference(self):
         with library(self.path, create=True) as db:
             for n in range(105):
-                remember(db, "preference", "*", f"偏好 {n}", "user", confirmed=True)
+                remember(db, "preference", "*", f"偏好 {n}", "user", confirmed=True, level="must")
                 remember(db, "experience", "cycle", f"经验 {n}", "evidence")
             self.assertEqual(len(recall(db, kind="preference")), 105)
             self.assertEqual(len(recall(db)), 10)

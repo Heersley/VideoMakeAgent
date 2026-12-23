@@ -82,8 +82,8 @@ class Endpoint(BaseHTTPRequestHandler):
 @unittest.skipUnless(HAS_CHAIN, "requires LangChain")
 class InferenceTest(unittest.TestCase):
     def setUp(self):
-        Path(".local").mkdir(exist_ok=True)
-        tmp = tempfile.TemporaryDirectory(dir=".local")
+        Path(".local/tmp").mkdir(parents=True, exist_ok=True)
+        tmp = tempfile.TemporaryDirectory(dir=".local/tmp")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.video = self.root / "media/clip.mp4"

@@ -73,11 +73,12 @@ $env:VMA_CRITIC_MODEL = '提供方:模型名'
 选择任一后端后，在仓库根目录运行。原片须为恒定帧率，并提供匹配该版本的[绘字记录](../docs/TEXT_REVIEW.md)。
 
 ```powershell
-$batch = '.local/' + [guid]::NewGuid().ToString('N').Substring(0,12)
-New-Item -ItemType Directory -Path $batch
+$batch = '.local/reviews/12.23/片名_V1'
 python -m experiments.critic_007.run $batch cut.mp4 drawn.json
 python -m experiments.critic_007.audit "$batch/trial" cut.mp4 drawn.json
 ```
+
+批次目录由命令创建，名字写明日期、片名和版本。它只供主持人查找，不发给模型。整个目录可以移动或改名，读首评和继续讨论不受影响。
 
 首个请求只包含独立评审任务、用户明确偏好、匿名编号 A 和视频时长，以及角色、动作协议、可用工具与剩余预算。画面、音轨和文字记录按需获取。Critic 自选首个观察动作、顺序和结束时机，可以直接作答。主持人可从 `trial/result.json` 和 `trial/calls` 核实结论依据。
 
@@ -164,7 +165,7 @@ python -m critic.dialogue "$batch/discussion" --history
 
 [本地工作进程](worker.py)按讨论目录自动复用 Codex 进程和讨论线程。首评线程已经关闭。默认空闲 180 秒自动退出，运维可用 VMA_CRITIC_IDLE_SECONDS 设置 1 至 86400 秒。没有网络监听端口。直接模型调用不需要该进程。只读命令不会启动模型。
 
-每轮核验材料和历史版本，推理时不持有讨论库写锁，成功才提交。CLI 可指定 --request-id，同一编号和消息只交付一次。失败时丢弃推理会话，再次调用只使用已提交记录。并发写入冲突会中止其中一轮。SQLite 保存材料位置、按用途记录的摘要和后续讨论消息，须保留原片、绘字清单及 trial 下的 messages.json、raw.md、result.json。项目内材料记录相对路径。旧库按绝对路径记录摘要，读取时逐项对应到原片、绘字清单和首评文件，在当前项目中查找，不改写旧库。摘要不一致、绘字清单不属于该视频或出现未知材料时停止。项目外材料按 [Creative Library](../creative_library/README.md#换一台机器打开) 的目录映射查找。首评与讨论的请求索引、提示和运行记录分别保存在 trial/calls 和 discussion/calls，独立于临时目录。无状态请求及会话重建会重放历史。当前支持跨进程逐轮续谈，不支持正在推理时插话、后台主动推送或自动跨作品学习。
+每轮核验材料和历史版本，推理时不持有讨论库写锁，成功才提交。CLI 可指定 --request-id，同一编号和消息只交付一次。失败时丢弃推理会话，再次调用只使用已提交记录。并发写入冲突会中止其中一轮。SQLite 保存材料位置、按用途记录的摘要和后续讨论消息，须保留原片、绘字清单及 trial 下的 messages.json、raw.md、result.json。项目内材料记录相对路径。旧库按绝对路径记录摘要，读取时逐项对应到原片、绘字清单和首评文件，在当前项目中查找，不改写旧库。首评先在讨论目录旁边找。影片换了文件夹时，按文件名和内容在 `Film/` 里找。摘要不一致、绘字清单不属于该视频或出现未知材料时停止。项目外材料按 [Creative Library](../creative_library/README.md#换一台机器打开) 的目录映射查找。首评与讨论的请求索引、提示和运行记录分别保存在 trial/calls 和 discussion/calls，独立于临时目录。无状态请求及会话重建会重放历史。当前支持跨进程逐轮续谈，不支持正在推理时插话、后台主动推送或自动跨作品学习。
 
 ## 联调边界
 
@@ -187,7 +188,7 @@ $py = '.local/critic-env/Scripts/python.exe'
 [生成器](../experiments/critic_007/calibration.py)只使用本地依赖。第一条命令创建新目录和配套的 `clip.mp4`、`drawn.json`。后两条命令中，`run` 需要先按上文配置推理后端，`audit` 只在本地复核。
 
 ```powershell
-$batch = '.local/' + [guid]::NewGuid().ToString('N')
+$batch = '.local/tmp/calibration'
 & $py -m experiments.critic_007.calibration $batch
 & $py -m experiments.critic_007.run $batch "$batch/clip.mp4" "$batch/drawn.json"
 & $py -m experiments.critic_007.audit "$batch/trial" "$batch/clip.mp4" "$batch/drawn.json"
@@ -202,7 +203,7 @@ $batch = '.local/' + [guid]::NewGuid().ToString('N')
 ```powershell
 $env:LANGSMITH_TRACING = 'false'
 $env:LANGCHAIN_TRACING_V2 = 'false'
-$batch = '.local/' + [guid]::NewGuid().ToString('N').Substring(0,12)
+$batch = '.local/tmp/text-fixture'
 New-Item -ItemType Directory -Path $batch
 & $py -m experiments.critic_005.run $batch
 ```
