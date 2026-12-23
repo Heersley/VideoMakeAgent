@@ -1,3 +1,2 @@
-# Requests for approval go to the user, not to another model: only the user can agree to a write to the
-# Creative Library (see rules/library.rules). The desktop app would otherwise let a reviewer model decide.
+# Requests for approval go to the user, not to another model: see rules/library.rules.
 approvals_reviewer = "user"

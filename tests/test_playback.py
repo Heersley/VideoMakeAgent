@@ -1,4 +1,4 @@
-"""Exercise actual decoding, graph serialization, provider blocks and sealed replay offline."""
+"""Exercise actual decoding, graph serialization and provider blocks offline."""
 
 import base64
 import importlib.util
@@ -26,11 +26,10 @@ if HAS_CHAIN:
     from pydantic import Field
 
     from critic.dialogue import history, message_critic, read_review
-    from critic.evidence import MediaStore, history_blocks
+    from critic.evidence import MediaStore, evidence_id, history_blocks
     from critic.playback import RATE, Playback
     from critic.providers import capabilities
     from critic.screening import Film, media_tools
-    from experiments.critic_007.audit import audit
     from experiments.critic_007.calibration import render
     from experiments.critic_007.run import screen
 
@@ -105,12 +104,16 @@ class PlaybackTest(unittest.TestCase):
         )[1]
 
     def first_review(self, critic):
+        """Runs a review and returns what each look attached."""
         self.video, self.drawn = render(self.batch / "film")
         screen(self.batch, self.video, self.drawn, model=critic)
-        return json.loads((self.trial / "evidence.json").read_bytes())
-
-    def audit(self):
-        audit(self.trial, self.video, self.drawn)
+        rows = json.loads((self.trial / "messages.json").read_bytes())
+        calls = [c for r in rows for c in r["data"].get("tool_calls") or []]
+        results = [r["data"]["content"] for r in rows if r["type"] == "tool"]
+        return [
+            {"id": evidence_id(c), "images": [b for b in blocks if b["type"] == "image"], "media": [b for b in blocks if b["type"] == "file"]}
+            for c, blocks in zip(calls, results, strict=True)
+        ]
 
     def test_ordered_motion_preserves_change_of_direction_and_sample_mode(self):
         inspect = self.tool()
@@ -221,11 +224,10 @@ class PlaybackTest(unittest.TestCase):
         self.assertFalse((self.trial / "evidence").exists())
         self.assertFalse(self.discussion.exists())
 
-    def test_native_video_and_audio_are_typed_replayable_and_bound(self):
+    def test_native_video_and_audio_keep_their_kind_in_a_discussion(self):
         critic = model(clip("av", 0.25, 1.1), answer(final="ok"), video=True)
         (row,) = self.first_review(critic)
-        self.audit()
-        self.assertEqual([m["type"] for m in row["media"]], ["video", "audio"])
+        self.assertEqual([m["mime_type"] for m in row["media"]], ["video/mp4", "audio/wav"])
         self.assertFalse(row["images"])
         self.assertEqual(critic.context()["media_seconds"], 0.85)
         self.assertFalse(critic.blocks("video", 0))
@@ -240,10 +242,10 @@ class PlaybackTest(unittest.TestCase):
             times = [float(frame.pts * frame.time_base) for frame in container.decode(video=0)]
             self.assertEqual(times, [i / 24 for i in range(21)])
         self.assertEqual(
-            row["media"][0]["timing"]["sample_seconds"], [i / 24 for i in range(6, 27)]
+            row["media"][0]["extras"]["sample_seconds"], [i / 24 for i in range(6, 27)]
         )
         text = "".join(p["text"] for p in critic.blocks("text"))
-        for private in (str(self.batch), self.video.name, "vma:", row["media"][0]["sha256"]):
+        for private in (str(self.batch), self.video.name, "vma:"):
             self.assertNotIn(private, text)
         self.assertNotIn(mp4["base64"], (self.trial / "messages.json").read_text(encoding="utf8"))
         # Changing transports must not discard visible evidence.
@@ -256,19 +258,10 @@ class PlaybackTest(unittest.TestCase):
         message_critic(self.discussion, "q", model=other)
         self.assertEqual(other.blocks("video"), critic.blocks("video"))
         self.assertEqual(other.blocks("audio"), critic.blocks("audio"))
-        packets = list(self.trial.glob("calls/*/packet/media.json"))
-        packet = next(p for p in packets if json.loads(p.read_bytes()))
-        packet.write_bytes(b"[]")
-        with self.assertRaises(AssertionError):
-            self.audit()
-        next((self.trial / "evidence").glob("*.mp4")).write_bytes(b"swapped")
-        with self.assertRaisesRegex(ValueError, "Evidence changed"):
-            read_review(self.discussion)
 
     def test_audio_is_deduplicated_folded_and_restored_in_another_exchange(self):
         critic = model(clip("audio"), clip("audio"), answer(final="original"))
         first, second = self.first_review(critic)
-        self.audit()
         self.assertNotEqual(first["id"], second["id"])
         self.assertEqual(first["media"], second["media"])
         self.assertEqual(len(critic.blocks("audio")), 1)
@@ -302,10 +295,7 @@ class PlaybackTest(unittest.TestCase):
             saved = db.execute("SELECT messages FROM turns ORDER BY id DESC LIMIT 1").fetchone()[0]
             self.assertIn("vma:audio:", saved)
             self.assertNotIn(restore.blocks("audio")[-1]["base64"], saved)
-        (extra,) = list((self.discussion / "evidence").glob("*.wav"))
-        extra.write_bytes(b"tampered")
-        with self.assertRaisesRegex(ValueError, "Evidence changed"):
-            message_critic(self.discussion, "q4", model=critic)
+        self.assertEqual(len(list((self.discussion / "evidence").glob("*.wav"))), 1)  # only what the discussion added
         self.assertEqual(len(history(self.discussion)), 3)
         self.assertEqual(read_review(self.discussion), "original")
 
@@ -319,11 +309,6 @@ class PlaybackTest(unittest.TestCase):
         self.assertEqual(critic.context()["folded"], {rows[0]["id"]: "capacity"})
         self.assertEqual(len(critic.blocks("audio")), 3)
         self.assertEqual(len(list((self.trial / "evidence").glob("*.wav"))), 4)
-        self.audit()
-        first = rows[0]["media"][0]["sha256"]
-        (self.trial / "evidence" / (first + ".wav")).unlink()
-        with self.assertRaisesRegex(ValueError, "Evidence changed"):
-            read_review(self.discussion)
 
     def test_forbid_stringified_tool_result(self):
         msg = ToolMessage(
@@ -337,7 +322,6 @@ class PlaybackTest(unittest.TestCase):
     def test_first_review_audio_opt_out_also_bounds_the_discussion(self):
         with patch.dict(os.environ, VMA_CRITIC_AUDIO="0"):
             self.first_review(model(answer(final="ok")))
-        self.audit()
         critic = model(clip("audio"))
         with self.assertRaisesRegex(ValueError, "Unavailable tool option"):
             message_critic(self.discussion, "q", model=critic)

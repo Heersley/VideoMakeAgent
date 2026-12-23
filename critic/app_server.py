@@ -1,6 +1,5 @@
 """Private stdio connection. One temporary Codex installation per active Critic session."""
 
-import hashlib
 import json
 import os
 import subprocess
@@ -15,7 +14,7 @@ from critic.codex_isolated import (
     _environment,
     _temporary_root,
 )
-from critic.protocol import decode
+from critic.protocol import unique_fields
 
 PROVIDER = "openai"
 NOTICE = CODE_MODE_DISABLED["item"]["message"]
@@ -24,10 +23,6 @@ NOTICE = CODE_MODE_DISABLED["item"]["message"]
 def require(condition, message="Unexpected App Server event or native tool"):
     if not condition:
         raise IsolationViolation(message)
-
-
-def digest(data):
-    return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
 def turn_input(request, start, image_start):
@@ -74,29 +69,6 @@ def _check_echo(item, sent):
         require(len(got) == len(sent["input"]))
         for block, expected in zip(got, sent["input"]):
             require(all(block.get(k) == v for k, v in expected.items()))
-
-
-def check_log(events, info, raw):
-    """Audit the whitelisted lifecycle. Media and text are represented by digests."""
-    kind = info["input_kind"]
-    require(kind in ("userMessage", "functionCallOutput"))
-    require(len(events) >= 6 and len(events) % 2 == 0)
-    require(events[0]["event"] == "turn/started" and events[-1]["event"] == "turn/completed")
-    require(all(e["thread"] == info["thread_id"] and e["turn"] == info["turn_id"] for e in events))
-    seen = set()
-    for first in range(1, len(events) - 1, 2):
-        item_type = (
-            kind if first == 1 else "agentMessage" if first == len(events) - 3 else "reasoning"
-        )
-        opened, closed = events[first : first + 2]
-        require(opened["event"] == "item/started" and closed["event"] == "item/completed")
-        require(opened["type"] == closed["type"] == item_type and opened["id"] == closed["id"])
-        require(opened["id"] not in seen)
-        seen.add(opened["id"])
-        if item_type == "reasoning":
-            require(set(opened) == set(closed) == {"event", "thread", "turn", "type", "id"})
-    require(events[2]["digest"] == info["input_digest"] and events[-2]["digest"] == digest(raw))
-    require(events[-1]["usage"] == info.get("usage"))
 
 
 def _reasoning_id(item):
@@ -177,7 +149,7 @@ class AppServer:
             if not line:
                 raise RuntimeError("Codex App Server closed its response stream")
             try:
-                event = decode(line)
+                event = json.loads(line, object_pairs_hook=unique_fields)
             except ValueError:
                 raise IsolationViolation("Malformed App Server event") from None
             require(isinstance(event, dict))
@@ -329,7 +301,6 @@ class AppServer:
         tid = result["id"]
         info.update(
             turn_id=tid,
-            input_digest=digest(sent),
             input_kind="functionCallOutput" if "toolOutput" in sent else "userMessage",
         )
         events = []
@@ -410,27 +381,24 @@ class AppServer:
                     active = None
                     if not echo:
                         _check_echo(item, sent)
-                        entry["digest"] = info["input_digest"]
                         echo = True
                     elif kind == "reasoning":
                         reasoning.append(item["id"])
                     else:
                         raw = item["text"]
                         require(isinstance(raw, str))
-                        entry["digest"] = digest(raw)
             events.append(entry)
             log.write(json.dumps(entry) + "\n")
             if method == "turn/completed":
-                check_log(events, info, raw)
                 return raw
 
     def complete(self, request, info, folder):
         # Rebuild only if the caller edited history, switched media, or folded observations.
-        start = len(request.history) - 1
+        start = len(self.prefix or ())
         if (
             self.thread is None
             or self.system != request.system
-            or digest(request.history[:start]) != self.prefix
+            or request.history[:start] != self.prefix
             or (request.store and request.images[: self.image_count] != self.image_prefix)
             or request.media[: request.media_start(start)] != self.media_prefix
         ):
@@ -461,7 +429,7 @@ class AppServer:
             timer.join()
 
     def accepted(self, request, answer):
-        self.prefix = digest([*request.history, answer])
+        self.prefix = [*request.history, answer]
         self.image_count = len(request.images)
         self.image_prefix = request.images[:] if request.store else []
         self.media_prefix = request.media[:]

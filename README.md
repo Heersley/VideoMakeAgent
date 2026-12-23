@@ -20,11 +20,11 @@
 
 ## 当前可用的能力
 
-目前公开的是独立审片、画面文字记录和本地参考库，完整的自主创作仍在开发中。Director 在创作宿主中工作。渲染时可[记录实际绘制的文字](docs/TEXT_REVIEW.md)，供独立 Critic 查询。Critic 使用独立的 LangChain Harness，自主决定看哪些画面、[复听哪些片段](critic/README.md#playback)、查哪些文字、何时提交评语。它可以按本场编号保留、折叠和复看已取得的证据。首评封存后，Director 可以与 Critic 逐轮讨论。
+目前公开的是独立审片、画面文字记录和本地创作库，完整的自主创作仍在开发中。Director 在创作宿主中工作。渲染时可[记录实际绘制的文字](docs/TEXT_REVIEW.md)，供独立 Critic 查询。Critic 使用独立的 LangChain Harness，自主决定看哪些画面、[复听哪些片段](critic/README.md#playback)、查哪些文字、何时提交评语。它也可以翻看片库里的外部参考片。首评写完后，Director 可以与 Critic 逐轮讨论。
 
 ## 从本地测试开始
 
-Director 可用 [Creative Library](creative_library/README.md) 在本地为真实作品建立镜头索引，按需检索并观看片段。用户确认的偏好、具体反馈、创作记录和模型推测分别保存。新安装使用空库。可用 `python -m creative_library.demo .local/demo-refs` 生成三段合成参考，按需给独立 Critic 开放匿名检索。
+Director 可用 [Creative Library](creative_library/README.md) 在本地收存影片和镜头说明，按需检索并观看任意一段。用户的偏好和做片子的经验是可以直接编辑的文本。新安装是空的，用 `add` 加入第一部影片。
 
 以下示例在仓库根目录用 Python 3.12 和 PowerShell 运行。测试自行生成合成样片，使用模拟模型，无需提供作品或模型密钥。
 
@@ -39,13 +39,12 @@ $py = '.local/critic-env/Scripts/python.exe'
 
 1. 准备恒定帧率视频和渲染时生成的 `drawn.json`，两者必须来自同一版本。建议把作品和运行记录保存在 `.local/` 下。
 2. 按[运行说明](critic/README.md)选择多模态 API、其他 LangChain 模型或隔离的 Codex App Server。真实推理会向所选服务发送选取的画面、声音与消息，请先确认材料可用范围。仅授权画面时，先设置 `$env:VMA_CRITIC_AUDIO = '0'`。
-3. 在同一个终端中运行以下命令。首评从无媒体附件的请求开始，使用只读工具获取证据。离线复核不再调用模型。
+3. 在同一个终端中运行以下命令。首评从没有画面的请求开始，由 Critic 自己决定看什么。
 
 ```powershell
 $batch = '.local/reviews/片名_V1'
 & $py -m experiments.critic_007.run $batch .local/cut.mp4 .local/drawn.json
-& $py -m experiments.critic_007.audit "$batch/trial" .local/cut.mp4 .local/drawn.json
 Get-Content "$batch/trial/raw.md" -Encoding utf8
 ```
 
-首评封存后，Director 用 `python -m critic.dialogue "$batch/discussion" --review` 读取原评语，再决定是否开启[独立讨论](critic/README.md#discussion)。可发送消息或让 Critic 先选话题，双方都可以停止交流。请在本地保留原片、绘字记录及批次目录，不要提交凭据、私人作品或会话。
+首评写完后，Director 用 `python -m critic.dialogue "$batch/discussion" --review` 读取原评语，再决定是否开启[独立讨论](critic/README.md#discussion)。可发送消息或让 Critic 先选话题，双方都可以停止交流。讨论需要当时那版影片。不要提交凭据、私人作品或会话。

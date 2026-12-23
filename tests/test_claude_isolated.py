@@ -26,7 +26,6 @@ if HAS_CHAIN:
     from critic.playback import Playback
     from critic.providers import capabilities, settings
     from experiments.critic_005.run import render
-    from experiments.critic_007.audit import audit
     from experiments.critic_007.run import screen
 
     REAL_SETTINGS = cc.settings
@@ -216,7 +215,16 @@ class ClaudeSessionTest(unittest.TestCase):
         self.assertEqual([r["images_sent"] for r in rows], [0, 1, 1, 0])
         self.assertEqual(len({r["session_id"] for r in rows}), 1)
         self.assertEqual({r["generation"] for r in rows}, {1})
-        audit(self.batch / "trial", self.video, self.drawn)
+
+    def test_several_looks_in_one_answer_follow_one_another_in_the_same_session(self):
+        both = act("inspect_frame", film="A", second=0.2), act("inspect_frame", film="A", second=1)
+        self.answers({"text": "\n".join(a["text"] for a in both)}, final("两张都看过"))
+        screen(self.batch, self.video, self.drawn)
+        (_,), (_, second) = self.log("start"), self.log("message")
+        self.assertEqual(len(images(second)), 2)
+        self.assertLess(texts(second).index("0.2000 秒"), texts(second).index("1.0000 秒"))
+        self.assertIn("剩余观察动作上限 8", texts(second))
+        self.assertEqual({r["generation"] for r in records(self.batch / "trial")}, {1})
 
     def test_fold_rebuilds_without_the_original_and_restore_appends(self):
         keys = [SimpleNamespace(hex=f"{i:032x}") for i in range(4)]
@@ -242,7 +250,6 @@ class ClaudeSessionTest(unittest.TestCase):
         self.assertEqual([r["start"] == 0 for r in rows], [True, False, True, False])
         self.assertEqual([r["images_sent"] for r in rows], [0, 1, 0, 1])
         self.assertEqual(len({r["session_id"] for r in rows}), 2)
-        audit(self.batch / "trial", self.video, self.drawn)
 
     def test_uncommitted_turn_never_reaches_the_next_session(self):
         self.answers(final("sealed"))
@@ -252,10 +259,10 @@ class ClaudeSessionTest(unittest.TestCase):
         self.answers(say("回复一"), {"text": "not json"}, say("回复三"))
         model = InferenceModel(work=folder / "calls", discussion=True)
         with model.session():
-            self.assertEqual(_exchange(folder, "问题一", 10, "a", model)["critic"], "回复一")
+            self.assertEqual(_exchange(folder, "问题一", 10, model)["critic"], "回复一")
             with self.assertRaises(ValueError):
-                _exchange(folder, "未提交的问题", 10, "b", model)
-            self.assertEqual(_exchange(folder, "问题三", 10, "c", model)["critic"], "回复三")
+                _exchange(folder, "未提交的问题", 10, model)
+            self.assertEqual(_exchange(folder, "问题三", 10, model)["critic"], "回复三")
         one, two, three = self.log("message")[1:]
         self.assertNotEqual(one["pid"], review)
         self.assertEqual(one["pid"], two["pid"])
@@ -282,16 +289,15 @@ class ClaudeSessionTest(unittest.TestCase):
             "from critic.worker import serve; serve(Path(sys.argv[1]), sys.argv[2])"
         )
         script = (
-            f"import sys, runpy\nfrom critic import claude_isolated, worker\n{patched}\n"
+            f"import sys, runpy\nfrom creative_library import films\nfilms.ROOT = None\nfrom critic import claude_isolated, worker\n{patched}\n"
             "worker._command = lambda folder, gen: "
             f"[sys.executable, '-c', {boot!r}, str(folder), gen]\n"
             "runpy.run_module('critic.dialogue', run_name='__main__')"
         )
 
-        def send(text, key, fail=False, **env):
+        def send(text, fail=False, **env):
             p = subprocess.run(
-                [sys.executable, "-c", script, str(folder), "--message-critic", text,
-                 "--request-id", key],
+                [sys.executable, "-c", script, str(folder), "--message-critic", text],
                 env=dict(os.environ, VMA_CRITIC_IDLE_SECONDS="12", PYTHONUTF8="1", **env),
                 capture_output=True, check=False, encoding="utf8", timeout=60,
             )
@@ -309,14 +315,13 @@ class ClaudeSessionTest(unittest.TestCase):
             self.assertFalse(worker.active(folder))
 
         self.addCleanup(wait_for_exit)
-        self.assertEqual(send("问题一", "a")["critic"], "回复一")
-        self.assertEqual(send("问题二", "b")["kind"], "pass")
-        self.assertEqual(send("问题二", "b")["id"], 2)
-        send("中断的问题", "c", fail=True)
-        self.assertEqual(send("问题四", "d")["critic"], "回复四")
+        self.assertEqual(send("问题一")["critic"], "回复一")
+        self.assertEqual(send("问题二")["kind"], "pass")
+        send("中断的问题", fail=True)
+        self.assertEqual(send("问题四")["critic"], "回复四")
         wait_for_exit()
-        self.assertEqual(send("闲置之后", "e")["critic"], "回复五")
-        changed = send("换了配置", "f", VMA_CRITIC_CLAUDE_MODEL="sonnet")
+        self.assertEqual(send("闲置之后")["critic"], "回复五")
+        changed = send("换了配置", VMA_CRITIC_CLAUDE_MODEL="sonnet")
         self.assertEqual(changed["critic"], "回复六")
         sent = self.log("message")[1:]
         pids = [entry["pid"] for entry in sent]
@@ -391,6 +396,10 @@ class ClaudeSessionTest(unittest.TestCase):
             self.one({"events": [failed]})
         with self.assertRaisesRegex(RuntimeError, "exited"):
             self.one({"exit": 1})
+        other = {"type": "system", "subtype": "model_refusal_fallback", "api_refusal_category": "bio",
+                 "original_model": "claude-opus-5-6", "fallback_model": "claude-opus-5-5"}
+        with self.assertRaisesRegex(RuntimeError, "claude-opus-5-6 declined this request .*set VMA_CRITIC_CLAUDE_MODEL"):
+            self.one({"events": [other, done]})
         with patch.object(cc, "TURN_SECONDS", 1), self.assertRaisesRegex(RuntimeError, "in time"):
             self.one({"sleep": 3, "text": "{}"})
         self.assertEqual(self.one({"text": "```json\n{}\n```"}), "{}")

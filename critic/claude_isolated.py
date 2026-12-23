@@ -16,7 +16,6 @@ subscription login. Claude Code still adds its own environment notes, the date a
 account email.
 """
 
-import hashlib
 import json
 import os
 import queue
@@ -61,10 +60,6 @@ IMAGE = re.compile(r"data:(image/(?:jpeg|png));base64,([A-Za-z0-9+/=]+)")
 def require(condition, message="Unexpected Claude Code event or native tool"):
     if not condition:
         raise IsolationViolation(message)
-
-
-def digest(data):
-    return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
 def settings():
@@ -162,6 +157,12 @@ class Stream:
                     self.texts.append(block["text"])
         elif kind == "system" and subtype == "thinking_tokens":
             pass
+        elif kind == "system" and subtype == "model_refusal_fallback":
+            # Never go on with a model nobody chose. The Director may choose it for the next try.
+            raise RuntimeError(
+                f"{event.get('original_model')} declined this request ({event.get('api_refusal_category')}). "
+                f"To go on with {event.get('fallback_model')}, set VMA_CRITIC_CLAUDE_MODEL to it"
+            )
         elif kind == "rate_limit_event":
             info = event.get("rate_limit_info")
             self.rate_limit = info.get("status") if isinstance(info, dict) else None
@@ -232,22 +233,6 @@ class Stream:
             "fenced": bool(fenced),
         }
         return (fenced.group(1) if fenced else raw), details
-
-
-def check_log(events, info, raw, init=None):
-    """Offline audit of one recorded turn. Returns the session's init event."""
-    stream = Stream(init=init)
-    for event in events:
-        stream.feed(event)
-    answer, details = stream.finish()
-    require(answer == raw, "Recorded answer differs from Claude Code output")
-    shared = details.keys() & info.keys()
-    require(
-        {"model", "session_id", "fenced"} <= shared
-        and all(info[key] == details[key] for key in shared),
-        "Recorded call differs from its events",
-    )
-    return stream.init
 
 
 class Process:
@@ -361,13 +346,13 @@ class ClaudeCode:
             process.close()
 
     def complete(self, request, info, folder):
-        start = len(request.history) - 1
+        start = len(self.prefix or ())
         if (
             self.process is None
             or self.pending
             or not request.store
             or self.system != request.system
-            or digest(request.history[:start]) != self.prefix
+            or request.history[:start] != self.prefix
             or request.images[: len(self.image_prefix)] != self.image_prefix
             or request.media[: request.media_start(start)] != self.media_prefix
         ):
@@ -386,7 +371,6 @@ class ClaudeCode:
             start=start,
             image_start=image_start,
             images_sent=len(request.images) - image_start,
-            input_digest=digest(message),
         )
         if "active_media" in info:
             info["media_sent"] = len(request.media) - request.media_start(start)
@@ -421,7 +405,7 @@ class ClaudeCode:
 
     def accepted(self, request, answer):
         """The Harness validated this answer. Later turns may continue from here."""
-        self.prefix = digest([*request.history, answer])
+        self.prefix = [*request.history, answer]
         self.image_prefix = request.images[:]
         self.media_prefix = request.media[:]
         self.pending = False

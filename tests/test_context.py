@@ -21,9 +21,8 @@ if HAS_CHAIN:
 
     from critic.context import CapacityError, Limits
     from critic.dialogue import history, message_critic, read_review
-    from critic.evidence import MediaStore, history_blocks
+    from critic.evidence import MediaStore, evidence_id, history_blocks
     from experiments.critic_005.run import render
-    from experiments.critic_007.audit import audit
     from experiments.critic_007.run import screen
     from tools.text_review import sha256
 
@@ -82,8 +81,19 @@ class ContextTest(unittest.TestCase):
         screen(self.batch, self.video, self.drawn, model=model)
         self.assertEqual(len(model.seen), len(plan) + 1)
         self.assertEqual(read_review(self.folder), "sealed")
-        audit(self.trial, self.video, self.drawn)
         return model.seen
+
+    def looks(self):
+        """What each look of the first review showed, read from its messages."""
+        rows = json.loads((self.trial / "messages.json").read_bytes())
+        calls = [c for r in rows for c in r["data"].get("tool_calls") or []]
+        results = [r["data"]["content"] for r in rows if r["type"] == "tool"]
+        pictures = [[b for b in blocks if b["type"] == "image"] if isinstance(blocks, list) else [] for blocks in results]
+        return [
+            {"id": evidence_id(c), "args": c["args"], "images": [b["url"].rpartition(":")[2] for b in shown],
+             "sample_seconds": [b["extras"]["sample_seconds"] for b in shown]}
+            for c, shown in zip(calls, pictures, strict=True) if c["name"] != "manage_context"
+        ]
 
     def test_lossless_fold_pins_and_restore_without_duplicate_pixels(self):
         seen = self.review(
@@ -94,13 +104,12 @@ class ContextTest(unittest.TestCase):
             edit("unpin", 0),
             edit("restore", 1),
         )
-        index = json.loads((self.trial / "evidence.json").read_bytes())
-        a, b = index
+        a, b = self.looks()
         self.assertNotEqual(a["id"], b["id"])
         self.assertNotEqual(a["args"], b["args"])
         self.assertEqual(a["sample_seconds"], b["sample_seconds"])
         self.assertEqual(a["images"], b["images"])
-        self.assertEqual([sha256(p) for p in self.trial.rglob("*.jpg")], a["images"])
+        self.assertEqual([p.stem for p in self.trial.rglob("*.jpg")], a["images"])
         self.assertEqual([len(images) for _, _, images in seen], [0, 1, 1, 1, 1, 1, 1])
         self.assertEqual([s["context"]["images"] for _, s, _ in seen], [0, 1, 2, 2, 1, 1, 2])
         self.assertEqual(str(seen[2][0]).count("[附图 1]"), 2)
@@ -124,7 +133,7 @@ class ContextTest(unittest.TestCase):
         self.assertEqual([s["context"]["images"] for _, s, _ in seen], [0, 6, 6, 6])
         self.assertTrue(all(len(imgs) == len(set(imgs)) for _, _, imgs in seen))
         self.assertEqual(seen[1][-1], seen[-1][-1])
-        a, b = json.loads((self.trial / "evidence.json").read_bytes())
+        a, b = self.looks()
         self.assertEqual(len(a["sample_seconds"]), 6)
         self.assertEqual(seen[2][1]["context"]["folded"], {a["id"]: "capacity"})
         self.assertEqual(seen[3][1]["context"]["folded"], {b["id"]: "capacity"})
@@ -137,7 +146,7 @@ class ContextTest(unittest.TestCase):
 
     def test_restore_across_providers_and_discussion_is_scoped(self):
         seen = self.review(clip(pages=2), edit("collapse", 0, summary="overview"))
-        (source,) = json.loads((self.trial / "evidence.json").read_bytes())
+        (source,) = self.looks()
         self.assertEqual([len(t) for t in source["sample_seconds"]], [12, 12])
         before = {p: sha256(p) for p in self.trial.rglob("*") if p.is_file()}
         a = Recorder(responses=[edit("restore", 0), answer(**{"pass": True})])
@@ -158,7 +167,7 @@ class ContextTest(unittest.TestCase):
 
     def test_reject_foreign_expired_or_invalid_edits_and_rollback(self):
         self.review(frame())
-        key = json.loads((self.trial / "evidence.json").read_bytes())[0]["id"]
+        key = self.looks()[0]["id"]
         for args in [
             {"operation": "pin", "evidence": "E000000000000"},
             {"operation": "pin", "evidence": "../trial"},
@@ -188,7 +197,7 @@ class ContextTest(unittest.TestCase):
         self.assertNotIn("failed", str(ok.seen))
         for outside in ("..", "0" * 63, "0" * 63 + "/", "A" * 64):
             with self.assertRaises(ValueError):
-                MediaStore(self.trial).verify(outside)
+                MediaStore(self.trial).url(outside)
 
     def test_pins_cannot_be_discarded_silently(self):
         with patch.dict(os.environ, VMA_CRITIC_IMAGES="6"):
@@ -205,49 +214,6 @@ class ContextTest(unittest.TestCase):
         self.assertEqual(after.seen[0][-1], seen[-1][-1])
         self.assertEqual(len(after.seen[-1][-1]), 1)
         self.assertNotIn("over capacity", str(after.seen))
-
-    def test_reject_tampered_pixels_index_and_request(self):
-        self.review(frame())
-        (image,) = (self.trial / "evidence").glob("*.jpg")
-        for path in (image, self.trial / "evidence.json"):
-            original = path.read_bytes()
-            path.write_bytes(original + b"!" if path == image else b"[]")
-            with self.assertRaises(ValueError):
-                read_review(self.folder)
-            with self.assertRaises(ValueError):
-                audit(self.trial, self.video, self.drawn)
-            path.write_bytes(original)
-        path = next(
-            p for p in self.trial.glob("calls/*/packet/images.json") if json.loads(p.read_bytes())
-        )
-        path.write_bytes(b"[]")
-        with self.assertRaises(AssertionError):
-            audit(self.trial, self.video, self.drawn)
-
-    def test_folded_discussion_evidence_is_verified_before_inference(self):
-        self.review()
-        model = Recorder(
-            responses=[frame(), edit("collapse", 0, summary="folded"), answer(final="ok")]
-        )
-        message_critic(self.folder, "start", model=model, request_id="first")
-        self.assertEqual(model.seen[-1][-1], [])
-        (original,) = (self.folder / "evidence").glob("*.jpg")
-        blob = original.read_bytes()
-        original.write_bytes(blob + b"x")
-        empty = Recorder(responses=[])
-        with self.assertRaisesRegex(ValueError, "Evidence changed"):
-            message_critic(self.folder, "resume", model=empty)
-        original.write_bytes(blob)
-        with closing(sqlite3.connect(self.folder / "dialogue.sqlite")) as db, db:
-            db.execute("UPDATE turn_evidence SET observations='[]'")
-        with self.assertRaisesRegex(ValueError, "Discussion record changed"):
-            message_critic(self.folder, "resume", model=empty)
-        with closing(sqlite3.connect(self.folder / "dialogue.sqlite")) as db, db:
-            db.execute("UPDATE turns SET critic='changed'")
-        with self.assertRaisesRegex(ValueError, "Discussion record changed"):
-            message_critic(self.folder, "start", model=empty, request_id="first")
-        self.assertFalse(empty.seen)
-        self.assertEqual(read_review(self.folder), "sealed")
 
     def test_restore_text_and_reject_new_observation_when_quota_is_spent(self):
         lookup = answer(action="find_screen_text", args={"film": "A", "query": "%"})
@@ -266,7 +232,7 @@ class ContextTest(unittest.TestCase):
 
     def test_other_review_of_same_video_cannot_resolve_previous_id(self):
         self.review(frame())
-        key = json.loads((self.trial / "evidence.json").read_bytes())[0]["id"]
+        key = self.looks()[0]["id"]
         other = self.batch / "same"
         other.mkdir()
         model = Recorder(
@@ -295,7 +261,6 @@ class ContextTest(unittest.TestCase):
         screen(other, self.video, self.drawn, model=model)
         self.assertEqual(len(model.seen), 1)
         self.assertEqual(read_review(other / "discussion"), "fresh")
-        audit(other / "trial", self.video, self.drawn)
 
     def test_text_pressure_preserves_original_and_latest_result(self):
         from critic.context import Window

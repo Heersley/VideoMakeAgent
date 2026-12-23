@@ -37,7 +37,7 @@ class TextReview(unittest.TestCase):
             source = Path(tmp) / "timeline.json"
             source.write_text(json.dumps([dict(start=0, end=3, text="hello", kind="narration")]))
             data = report(source)
-            self.assertIsNone(data["video_sha256"])
+            self.assertNotIn("sample", data)
             self.assertEqual(data["cues"][0]["status"], "unchecked")
             self.assertIn("未核实", markdown(data))
             self.assertIn("旁白稿", markdown(data))

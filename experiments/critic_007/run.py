@@ -1,85 +1,77 @@
-"""Open single-film screening. No authoring inputs or previous review state."""
+"""The first review of one film: a fresh Critic, no notes from its makers, no earlier verdicts."""
 
 import argparse
+import json
 from dataclasses import asdict
 from pathlib import Path
 
-from langchain_core.messages import messages_from_dict
-
-from creative_library.access import freeze
+from creative_library.films import ROOT
 from critic.context import Context, Limits
-from critic.dialogue import seal
-from critic.evidence import MediaStore, manifest
+from critic.dialogue import open_discussion
+from critic.evidence import MediaStore
 from critic.harness import DEFAULT_ACTION_BUDGET, run_agent
 from critic.inference import InferenceModel, settings
-from critic.references import screening_tools
+from critic.protocol import REFERENCE_BUDGET
+from critic.references import opening as about_references
+from critic.references import screening_tools, shelf
 from critic.screening import Film, duration
 from experiments.critic_001.visual import save
+from tools.history import LOCAL, keep
 from tools.render_text import make_screen_lookup
-from tools.text_review import sha256
 
 TASK = "请独立评审这部作品。用户偏好是作品面向观众，优先整体质量、艺术表现与创意，阅读体验其次。"
 LIMIT = DEFAULT_ACTION_BUDGET
 
 
-def opening(video):
-    return [TASK, f"作品编号 A，时长 {duration(video)} 秒。"]
+def opening(video, references=()):
+    return [TASK, f"作品编号 A，时长 {duration(video)} 秒。", *about_references(references)]
 
 
-def screen(batch, video, drawn, *, references=None, work=None, model=None):
-    if (references is None) != (work is None):
-        raise ValueError("Use --references and --work together")
-    source = sha256(video), sha256(drawn)
-    film = Film(video, make_screen_lookup(drawn, video=video))
-    content = [{"type": "text", "text": text} for text in opening(video)]
+def same_length(video, drawn):
+    """A text record of another version nearly always has another length."""
+    record = json.loads(Path(drawn).read_bytes())
+    return abs(record["frames"] / record["fps"] - duration(video)) < 0.1
+
+
+def screen(batch, video, drawn, *, model=None, library=None):
+    if not same_length(video, drawn):
+        raise ValueError("The text record does not belong to this film: their lengths differ")
+    references = shelf(library)
+    content = [{"type": "text", "text": text} for text in opening(video, references)]
     trial = batch / "trial"
     trial.mkdir()
-    snapshot = freeze(references, trial, work, source[0]) if references is not None else None
     context = Context(MediaStore(trial), Limits.configured())
     model = InferenceModel(
-        work=trial / "calls", action_budget=LIMIT, provider=model, context=context
+        work=trial / "calls", action_budget=LIMIT, references=REFERENCE_BUDGET if references else 0, provider=model, context=context
     )
     with model.session():
         context.playback = model.playback()
         tools = screening_tools(
-            film,
-            trial,
-            source[0],
-            snapshot,
-            playback=context.playback,
-            image_limit=context.limits.images,
+            Film(video, make_screen_lookup(drawn)), library, playback=context.playback, image_limit=context.limits.images
         )
         messages = run_agent(model, content, tools, limit=LIMIT)
-    saved = context.archive.serialize(messages)
-    save(trial / "messages.json", saved)
-    save(trial / "evidence.json", manifest(messages_from_dict(saved)))
-    actions = [call for m in messages for call in getattr(m, "tool_calls", [])]
-    result = {
-        "format": 3,
+    save(trial / "messages.json", context.archive.serialize(messages))
+    save(trial / "result.json", {
         "playback": asdict(context.playback),
         "limits": asdict(context.limits),
         "action_budget": LIMIT,
-        "actions": actions,
+        "actions": [call for m in messages for call in getattr(m, "tool_calls", [])],
         "final": messages[-1].content,
-    }
-    if snapshot:
-        result["references_sha256"] = snapshot
-    save(trial / "result.json", result)
-    with (trial / "raw.md").open("xb") as f:
-        f.write(messages[-1].content.encode("utf-8"))
-    if source != (sha256(video), sha256(drawn)):
-        raise ValueError("Media changed during review")
-    seal(batch / "discussion", trial, video, drawn)
+    })
+    (trial / "raw.md").write_text(messages[-1].content, encoding="utf-8", newline="\n")
+    open_discussion(batch / "discussion", video, drawn)
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("batch", type=Path, help="a new folder, such as .local/reviews/12.23/片名_V1")
     for key in ("video", "drawn"):
         parser.add_argument(key, type=Path)
-    parser.add_argument("--references", type=Path, help="library root for approved external shots")
-    parser.add_argument("--work", help="shared work ID of all versions of the target")
     args = parser.parse_args()
     settings()
-    args.batch.mkdir(parents=True, exist_ok=True)
-    screen(args.batch.resolve(), args.video, args.drawn, references=args.references, work=args.work)
+    batch = args.batch.resolve()
+    batch.mkdir(parents=True, exist_ok=True)
+    screen(batch, args.video, args.drawn, library=ROOT)
+    if batch.is_relative_to(LOCAL / "reviews"):
+        keep(f"首评 {batch.name}", *(batch / "trial" / name for name in ("raw.md", "messages.json", "result.json")))
+    print(batch / "trial/raw.md")

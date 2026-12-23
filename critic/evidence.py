@@ -1,16 +1,13 @@
-"""Content-addressed, batch-local evidence. A compact transcript remains lossless."""
+"""What the Critic was shown. A picture that comes up again is stored and sent only once, under the name of its content."""
 
 import base64
 import hashlib
-import json
 import re
 from functools import wraps
 from pathlib import Path
 
 from langchain_core.messages import messages_to_dict
 
-from critic.protocol import MANAGE
-from tools.text_review import sha256
 
 DATA = "data:image/jpeg;base64,"
 REF = "vma:jpeg:"
@@ -32,41 +29,21 @@ def _media_key(part):
 
 
 class MediaStore:
-    def __init__(self, root, *, sealed=None, readonly=False):
+    def __init__(self, root, *, first=None):
+        """`first` is the review that a discussion goes on from. Its pictures are read, never written."""
         self.root = Path(root) / "evidence"
-        self.sealed = Path(sealed) / "evidence" if sealed else None
-        self.readonly = readonly
-        self._encoded = {}
+        self.first = Path(first) / "evidence" if first else None
 
     def _path(self, key, kind="image"):
         if kind not in SUFFIX or not re.fullmatch("[0-9a-f]{64}", key):
             raise ValueError("Invalid evidence reference")
         name = key + "." + SUFFIX[kind]
-        for directory in (self.sealed, self.root):
-            if directory is None:
-                continue
-            path = directory / name
-            if (
-                directory.is_symlink()
-                or path.is_symlink()
-                or path.resolve().parent != directory.parent.resolve() / directory.name
-            ):
-                raise ValueError("Evidence outside review")
-            if path.is_file():
-                return path
+        if self.first and (self.first / name).is_file():
+            return self.first / name
         return self.root / name
 
-    def verify(self, key, kind="image"):
-        path = self._path(key, kind)
-        if not path.is_file() or sha256(path) != key:
-            raise ValueError("Evidence changed or unavailable")
-        return path
-
     def encoded(self, key, kind):
-        data = self._path(key, kind).read_bytes()
-        if hashlib.sha256(data).hexdigest() != key:
-            raise ValueError("Evidence changed")
-        return base64.b64encode(data).decode("ascii")
+        return base64.b64encode(self._path(key, kind).read_bytes()).decode("ascii")
 
     def url(self, key):
         return DATA + self.encoded(key, "image")
@@ -82,20 +59,13 @@ class MediaStore:
         return self._put("image", url[len(DATA) :])
 
     def _put(self, kind, encoded):
-        # Never keep an unbounded collection of the original data URLs in memory.
-        fingerprint = kind, hashlib.sha256(encoded.encode("ascii")).digest()
-        if fingerprint not in self._encoded:
-            data = base64.b64decode(encoded, validate=True)
-            key = hashlib.sha256(data).hexdigest()
-            path = self._path(key, kind)
-            if self.readonly or path.exists():
-                self.verify(key, kind)
-            else:
-                self.root.mkdir(exist_ok=True)
-                with path.open("xb") as f:
-                    f.write(data)
-            self._encoded[fingerprint] = key
-        return self._encoded[fingerprint]
+        data = base64.b64decode(encoded, validate=True)
+        key = hashlib.sha256(data).hexdigest()
+        path = self._path(key, kind)
+        if not path.exists():
+            self.root.mkdir(exist_ok=True)
+            path.write_bytes(data)
+        return key
 
     def compact(self, blocks):
         if not isinstance(blocks, list):
@@ -197,63 +167,5 @@ def history_blocks(messages, store=None):
 
 
 def evidence_id(call):
-    # Opaque occurrence ID, distinct even when two instants have identical pixels.
-    return "E" + hashlib.sha256(call["id"].encode()).hexdigest()[:12]
-
-
-def manifest(messages):
-    """Record source, time arguments and exact image hashes without revealing them to a model."""
-    index = []
-    for i, message in enumerate(messages):
-        if message.type != "tool":
-            continue
-        (call,) = messages[i - 1].tool_calls
-        if call["id"] != message.tool_call_id or call["name"] != message.name:
-            raise ValueError("Unmatched observation")
-        if call["name"] == MANAGE:
-            continue
-        payload = json.dumps(message.content, ensure_ascii=False, sort_keys=True)
-        images, times, media = [], [], []
-        if isinstance(message.content, list):
-            for p in message.content:
-                if isinstance(p, dict) and p["type"] == "image":
-                    url = p["url"]
-                    if not url.startswith(REF):
-                        raise ValueError("Expected archived image")
-                    images.append(url[len(REF) :])
-                    times.append(p["extras"]["sample_seconds"])
-                elif isinstance(p, dict) and p["type"] == "file":
-                    kind, key = _media_key(p)
-                    if (
-                        call["name"] != "inspect_clip"
-                        or kind == "audio"
-                        and call["args"]["film"] != "A"
-                    ):
-                        raise ValueError("Playback source unavailable")
-                    media.append({"type": kind, "sha256": key, "timing": p["extras"]})
-        index.append(
-            {
-                "id": evidence_id(call),
-                "tool": call["name"],
-                "args": call["args"],
-                "images": images,
-                "sample_seconds": times,
-                **({"media": media} if media else {}),
-                "result_sha256": hashlib.sha256(payload.encode()).hexdigest(),
-            }
-        )
-    return index
-
-
-def verify_files(archive, index):
-    keys = {("image", key) for row in index for key in row["images"]}
-    keys.update((p["type"], p["sha256"]) for row in index for p in row.get("media", []))
-    for kind, key in keys:
-        archive.verify(key, kind)
-
-
-def verify_manifest(folder, messages):
-    index = json.loads((folder / "evidence.json").read_bytes())
-    if index != manifest(messages):
-        raise ValueError("Evidence index changed")
-    verify_files(MediaStore(folder, readonly=True), index)
+    # Distinct for every look, also when two instants have identical pixels.
+    return "E" + call["id"][-12:]

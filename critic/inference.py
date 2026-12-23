@@ -1,7 +1,6 @@
-"""One audited LangChain model boundary, shared by independent and discussion graphs."""
+"""One LangChain model boundary, shared by independent and discussion graphs."""
 
 import base64
-import hashlib
 import json
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -18,15 +17,18 @@ from pydantic import Field, PrivateAttr
 
 from critic import codex_isolated
 from critic.context import CapacityError, Context, Window, is_edit
-from critic.evidence import MIME, history_blocks, manifest
+from critic.evidence import MIME, history_blocks
 from critic.protocol import (
     ACTION_NAMES,
     CONTACT,
     DEFAULT_ACTION_BUDGET,
     DIALOGUE,
     MANAGE,
+    REFERENCES,
+    about_reference,
     decode,
     instructions,
+    next_look,
     parse_answer,
 )
 from critic.providers import capabilities, open_provider, settings
@@ -46,12 +48,15 @@ class Request:
     actions: list
     remaining: int
 
+    references: int | None = None
     context: dict | None = None
     store: object = None
     media: list = field(default_factory=list)
 
     def state(self):
         state = {"budget": f"剩余观察动作上限 {self.remaining}。"}
+        if self.references is not None:
+            state["reference_budget"] = f"查外部参考片另有 {self.references} 次。"
         if self.context is not None:
             state["context"] = self.context
         return state
@@ -110,14 +115,11 @@ class Request:
     def prompt(self):
         return self.system.replace("\n", " ") + "\n" + self.packet()
 
-    def chat_input(self, info):
-        """Record what crossed the model boundary, before any SDK transformations."""
-        messages = [
+    def chat_input(self, transport):
+        return [
             {"role": "system", "content": self.system},
-            {"role": "user", "content": self.content(info.get("transport", "langchain"))},
+            {"role": "user", "content": self.content(transport)},
         ]
-        info["input_digest"] = hashlib.sha256(encode(messages).encode()).hexdigest()
-        return messages
 
     def validate(self, message, memory):
         if memory is None or not message.tool_calls:
@@ -129,7 +131,7 @@ class Request:
             memory.window.check(**call["args"])
 
 
-def prepare(messages, schemas, budget, discussion, protocol, memory):
+def prepare(messages, schemas, budget, discussion, protocol, memory, references=0):
     if not messages or messages[0].type != "system" or not isinstance(messages[0].content, str):
         raise ValueError("Missing Critic role")
     role = messages[0].content
@@ -139,15 +141,18 @@ def prepare(messages, schemas, budget, discussion, protocol, memory):
     history, images = history_blocks(messages, store)
     start = max(i for i, item in enumerate(history) if item["role"] == "human")
     calls = [c for h in history[start:] for c in h["calls"]]
-    edits = sum(map(is_edit, calls))
-    remaining = budget - len(calls) + edits
-    if remaining < 0 or edits > budget:
+    edits, elsewhere = sum(map(is_edit, calls)), sum(map(about_reference, calls))
+    remaining, left = max(0, budget - len(calls) + edits + elsewhere), max(0, references - elsewhere)
+    if edits > budget:
         raise ValueError("Critic budget exceeded")
     system = role + "\n" + protocol(remaining)
     status = None
     media = []
-    actions = list(schemas) if remaining else []
+    actions = list(schemas) if remaining or left else []
+    if not left:
+        actions = [s for s in actions if s["name"] not in REFERENCES]
     if memory:
+        memory.left = {False: remaining, True: left}
         window = memory.window = Window(history, images, memory.limits)
         history, images = window.rows, window.images
         media = window.media
@@ -162,11 +167,13 @@ def prepare(messages, schemas, budget, discussion, protocol, memory):
         system += "\n工具定义 " + encode([*schemas, *([CONTACT] if discussion else [])])
     if discussion:
         actions.append(CONTACT)
-    return Request(system, history, images, actions, remaining, status, store, media)
+    return Request(system, history, images, actions, remaining, left if references else None, status, store, media)
 
 
 def infer(session, request, root, discussion, memory):
-    """Persist the same request and verified result for every transport, even injected models."""
+    """Persist the same request and verified result for every transport, even injected models.
+
+    Returns the message and whatever else the same answer asked for."""
     response = root / "response"
     packet = root / "packet"
     packet.mkdir(parents=True)
@@ -200,13 +207,14 @@ def infer(session, request, root, discussion, memory):
                 )
         raw = session.complete(request, info, response)
         (response / "raw.md").write_bytes(raw.encode())
-        message = parse_answer(decode(raw), request.actions, discussion=discussion)
+        first, *more = decode(raw)
+        message = parse_answer(first, request.actions, discussion=discussion)
         request.validate(message, memory)
         if hasattr(session, "accepted"):
             session.accepted(request, history_blocks([message])[0][0])
         info["exit_code"] = 0
-        return message
-    except codex_isolated.IsolationViolation as error:
+        return message, more
+    except RuntimeError as error:
         info["inspect"] = [str(error)]
         raise
     finally:
@@ -215,14 +223,16 @@ def infer(session, request, root, discussion, memory):
 
 
 class InferenceModel(BaseChatModel):
-    # A global LangChain answer cache would bypass per-review provenance and auditing.
+    # A global LangChain answer cache would hand one review the answer of another.
     cache: Literal[False] = False
     work: Path
     action_budget: int = DEFAULT_ACTION_BUDGET
+    references: int = 0  # looks at the shelf of external films, when there is one
     discussion: bool = False
     context: Context | None = Field(default=None, exclude=True, repr=False)
     provider: BaseChatModel | None = Field(default=None, exclude=True, repr=False)
     _session: object = PrivateAttr(default=None)
+    _waiting: list = PrivateAttr(default_factory=list)  # looks asked for together with the last one
 
     @property
     def _llm_type(self):
@@ -255,6 +265,7 @@ class InferenceModel(BaseChatModel):
         return instructions(self.discussion)
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        waiting, self._waiting = self._waiting, []
         try:
             request = prepare(
                 messages,
@@ -263,26 +274,25 @@ class InferenceModel(BaseChatModel):
                 self.discussion,
                 self.protocol,
                 self.context,
+                self.references,
             )
         except CapacityError:
             # The observation is valid, even though no further inference is possible.
-            # Retain its provenance outside the sealed trial and committed dialogue.
-            from langchain_core.messages import messages_from_dict
-
             start = max(i for i, m in enumerate(messages) if m.type == "human")
-            saved = self.context.archive.serialize(messages[start:])
             interruption = {
                 "reason": "evidence_capacity",
-                "messages": saved,
-                "evidence": manifest(messages_from_dict(saved)),
+                "messages": self.context.archive.serialize(messages[start:]),
             }
             self.work.mkdir(parents=True, exist_ok=True)
             (self.work / f"interrupted-{uuid4().hex}.json").write_bytes(
                 encode(interruption).encode()
             )
             raise
-        with self.session():
-            answer = infer(
-                self._session, request, self.work / uuid4().hex, self.discussion, self.context
-            )
+        answer = next_look(waiting, request.actions) if messages[-1].type == "tool" else None
+        if answer is None:
+            with self.session():
+                answer, waiting = infer(
+                    self._session, request, self.work / uuid4().hex, self.discussion, self.context
+                )
+        self._waiting = waiting
         return ChatResult(generations=[ChatGeneration(message=answer)])

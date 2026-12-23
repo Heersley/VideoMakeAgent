@@ -95,24 +95,19 @@ def report(source, video=None, region="full"):
     legacy = source.suffix.lower() == ".py"
     raw = legacy_subtitles(body) if legacy else json.loads(body)
     scope = "sub_literals" if legacy else "timeline"
-    video_hash = sha256(video) if video else None
-    if isinstance(raw, dict) and "script_sha256" in raw and "cues" in raw:
-        scope = "draw_calls"
-        if video and raw.get("video_sha256") != video_hash:
-            raise ValueError("Video does not match this draw record")
-        raw = raw["cues"]
+    if isinstance(raw, dict) and "cues" in raw:
+        scope, raw = "draw_calls", raw["cues"]
     cues = [] if scope == "draw_calls" and raw == [] else validate(raw)
     for cue in cues:
         cue["status"] = "unchecked"
-    data = dict(source_sha256=sha256(source), scope=scope, video_sha256=video_hash, cues=cues)
+    data = dict(scope=scope, cues=cues)
     if video:
         data["sample"] = verify(video, cues, region)
     return data
 
 
 def markdown(data):
-    lines = ["# 导演文字复核", "", f"来源 SHA-256　`{data['source_sha256']}`",
-             f"成片 SHA-256　`{data['video_sha256'] or '未提供'}`", "",
+    lines = ["# 导演文字复核", "",
              "每条画面文字最多核对一个时刻。未匹配须回看，不能推断缺失。旁白稿需另行回听。", ""]
     if data["scope"] == "sub_literals":
         lines.extend(["本次仅提取 sub() 中显式声明的字幕，其他文字未覆盖。", ""])

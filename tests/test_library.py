@@ -1,397 +1,139 @@
-"""Private-catalog and Director workflows, using only generated colors."""
+"""The Director's library on small made-up films, in a project folder of its own. The real library is never opened."""
 
+import contextlib
+import io
 import json
-import os
 import shutil
+import subprocess
 import tempfile
 import unittest
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest.mock import patch
 
-import cv2
-import numpy as np
-from PIL import Image
-
-from creative_library import consent
-from creative_library.__main__ import parser, run
-from creative_library.access import approve, freeze, load_snapshot, revoke
-from creative_library.catalog import ingest, library, search, shot
-from creative_library.media import excerpt, interval, timing
-from creative_library.memory import recall, remember, withdraw
-from tools.locate import PROJECT, PathUnresolved, SourceChanged, SourceUnavailable
+from creative_library import __main__ as cli
+from creative_library import films, notes
+from tools import locate
+from tools.history import keep
 from tools.text_review import sha256
 
 
-def stripe_movie(path, blue=10):
-    # Only the green middle second should be in the approved excerpt.
-    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 10, (160, 90))
-    try:
-        for color in [(blue, 0, 235), (blue, 235, 0), (235, 0, blue)]:
-            for _ in range(10):
-                writer.write(np.full((90, 160, 3), color, dtype=np.uint8))
-    finally:
-        writer.release()
+def movie(path, seconds, source="testsrc2"):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"{source}=size=320x180:rate=10", "-f", "lavfi", "-i", "sine=440",
+                    "-t", str(seconds), "-pix_fmt", "yuv420p", str(path)], check=True)
     return path
 
 
-def manifest(**fields):
-    return dict(
-        {
-            "work": "cycle",
-            "title": "HOST_TITLE",
-            "source": "HOST_SOURCE",
-            "summary": "HOST_SUMMARY",
-            "annotator": "HOST_ANNOTATOR",
-            "shots": [{"start": 1, "end": 2, "description": "影子 旋转轨迹 横向时间轴 HOST_NOTE"}],
-        },
-        **fields,
-    )
-
-
+@unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("git"), "requires FFmpeg and Git")
 class LibraryTest(unittest.TestCase):
     def setUp(self):
-        Path(".local/tmp").mkdir(parents=True, exist_ok=True)
-        tmp = tempfile.TemporaryDirectory(dir=".local/tmp")
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        self.video = stripe_movie(self.root / "样片.mp4")
-        self.path = self.root / "data"
+        self.project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.root = self.project / ".local/creative"
+        for module in (locate, films, cli):
+            self.enterContext(patch.object(module, "PROJECT", self.project))
+        self.outside = movie(self.root / "media/ball/ball.mp4", 6)
+        self.own = movie(self.project / "Film/12.23/片名_V1/own.mp4", 4, "smptebars")
+        cues = [{"kind": "label", "text": f"速度 {n}.5 米/秒", "start": n / 4, "end": n / 4 + 0.2} for n in range(8)]
+        cues.append({"kind": "subtitle", "text": "每填一个字，整盘都重新算过", "start": 2, "end": 3.5})
+        self.own.with_name("drawn.json").write_text(json.dumps({"video_sha256": sha256(self.own), "cues": cues}), encoding="utf-8")
 
-    def cli(self, *args):
-        """Runs a command. A change is only a draft until the user agrees, which the tests do here."""
-        result = run(parser().parse_args(["--root", str(self.path), *map(str, args)]))
-        if args[0] not in consent.WRITES:
-            return result
-        seen = consent.digest(consent.waiting(self.path, [result["draft"]]))
-        (done,) = self.cli("confirm", result["draft"], "--shown", seen)
-        return done
+    def do(self, *args):
+        with contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO(), encoding="utf-8")) as out:
+            cli.main(["--root", str(self.root), *map(str, args)])
+            out.seek(0)
+            return out.read()
 
-    def test_survey_ingest_search_view(self):
-        summary = self.cli("survey", self.video, "--samples", 3)
-        self.assertEqual(summary["duration"], 3)
-        self.assertTrue(Path(summary["sheet"]).is_file())
-        with self.assertRaises(ValueError):
-            self.cli("search", "*")
-        spec = self.root / "index.json"
-        spec.write_text(json.dumps(manifest()), encoding="utf-8-sig")
-        self.assertTrue(self.cli("import", self.video, spec)["changed"])
-        self.assertFalse(self.cli("import", self.video, spec)["changed"])
-        (result,) = self.cli("search", "怎么让旋转随着时间展开", "--work", "Ｃｙｃｌｅ")
-        self.assertEqual(result["visibility"], "private")
-        self.assertEqual(result["origin"], "local")
-        self.assertEqual(result["source"], "HOST_SOURCE")
-        self.assertNotIn("path", result)
-        self.assertFalse(self.cli("search", "旋转", "--work", "other"))
-        self.assertFalse(self.cli("search", "无匹配"))
-        preview = self.cli("view", result["shot"], "--samples", 3, "--clip")
-        with Image.open(preview["sheet"]) as sheet:
-            self.assertGreater(sheet.getpixel((224, 126))[1], 200)
-        self.assertEqual(timing(preview["silent_clip"]), (10, 10))
-        cap = cv2.VideoCapture(preview["silent_clip"])
-        try:
-            for _ in range(10):
-                self.assertGreater(cap.read()[1][:, :, 1].mean(), 200)
-        finally:
-            cap.release()
-        with self.assertRaises(FileExistsError):
-            excerpt(self.video, 0, 1, preview["silent_clip"])
+    def fill(self):
+        self.do("add", self.outside, "--title", "运气的形状", "--about", "从骰子讲到概率分布", "--origin", "某作者，仅本机学习")
+        self.do("add", self.own, "--title", "片名", "--about", "自己的片子", "--origin", "Director")
+        self.do("describe", 1, "0:01-0:02.5 高尔顿板，落珠", "3-4 骰子特写")
 
-    def test_update_and_changed_file(self):
-        with library(self.path, create=True) as db:
-            ingest(db, self.video, manifest())
-            original = search(db, "*")[0]["shot"]
-            with self.assertRaises(ValueError):
-                ingest(db, self.video, manifest(title="changed"))
-            self.assertEqual(shot(db, original)["title"], "HOST_TITLE")
-            ingest(db, self.video, manifest(title="changed"), replace=True)
-            new = search(db, "*")[0]["shot"]
-            self.assertNotEqual(original, new)
-            self.video.write_bytes(b"changed")
-            with self.assertRaisesRegex(ValueError, "changed"):
-                shot(db, new)
+    def test_find_open_and_look(self):
+        self.fill()
+        found = self.do("search", "落珠", "重新算过")
+        self.assertIn("1　运气的形状　0:01–0:02.5　高尔顿板，落珠", found)
+        self.assertIn("2　片名　0:02–0:03.5　每填一个字，整盘都重新算过", found)
+        self.assertIn("没有找到", self.do("search", "不存在的东西"))
+        opened = self.do("open", 1)
+        self.assertLess(opened.index("画面："), opened.index("镜头\n"))  # the picture comes before the words
+        self.assertTrue((self.root / "封面/1.jpg").is_file())
+        looked = self.do("view", 1, "0:01-0:03", "--frames", 4, "--clip")
+        self.assertIn("0:01.25、0:01.75、0:02.25、0:02.75", looked)
+        clip = self.project / ".local/tmp/library/1_1-3.mp4"
+        streams = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(clip)], capture_output=True, text=True).stdout
+        self.assertEqual(sorted(streams.split()), ["audio", "video"])
+        with self.assertRaisesRegex(SystemExit, "ends at 0:06"):
+            self.do("view", 1, "0:05-0:09")
 
-    def test_reject_malformed_or_outside_ranges(self):
-        with library(self.path, create=True) as db:
-            for data in [
-                manifest(shots=[]),
-                manifest(source=" "),
-                manifest(visibility="shared"),
-                manifest(origin="private"),
-                manifest(visible="public"),
-                manifest(shots=manifest()["shots"] * 2),
-            ]:
-                with self.assertRaises(ValueError):
-                    ingest(db, self.video, data)
-            self.assertEqual(search(db, "*"), [])
-        for a, b in [(-1, 1), (0, 3.1), (1, 1), (0, float("nan")), (True, 2), (0.002, 0.003)]:
-            with self.assertRaises(ValueError):
-                interval(a, b, 10, 30)
-        self.assertEqual(interval(0.02, 0.22, 10, 30), (1, 3))
-        self.assertEqual(interval(1 / 30, 31 / 30, 30, 90), (1, 31))
+    def test_what_is_said_about_a_film_can_be_corrected(self):
+        self.fill()
+        self.do("describe", 1, "0:01-0:02.5 落珠", "3-4")
+        self.do("add", self.outside, "--title", "运气", "--about", "概率", "--origin", "某作者")
+        with films.library(self.root) as db:  # an early film of ours that is kept among the material
+            db.execute("UPDATE films SET ours=1 WHERE id=1")
+        self.do("add", self.outside, "--title", "运气", "--about", "概率", "--origin", "某作者")
+        with films.library(self.root) as db:
+            self.assertEqual([s["what"] for s in films.shots(db, 1)], ["落珠"])
+            self.assertEqual([(f["id"], f["title"], f["ours"]) for f in films.films(db)], [(1, "运气", 1), (2, "片名", 1)])
+            self.assertEqual([s["what"] for s in films.shots(db, 2, drawn=True)], ["速度 0.5 米/秒", "每填一个字，整盘都重新算过"])
+            for wrong in ("4-3 x", "1:2:3:4-5 x", "0:07-0:08 x"):
+                with self.subTest(wrong), self.assertRaises(ValueError):
+                    films.describe(db, 1, [wrong])
 
-    def test_ranking_pagination_and_source_separation(self):
-        with library(self.path, create=True) as db:
-            ingest(
-                db,
-                self.video,
-                manifest(
-                    shots=[
-                        {"start": 0, "end": 1, "description": "曲线"},
-                        {"start": 1, "end": 2, "description": "曲线叠加"},
-                        {"start": 2, "end": 3, "description": "圆形遮罩"},
-                    ]
-                ),
-            )
-            self.assertEqual(search(db, "曲线叠加", limit=1)[0]["description"], "曲线叠加")
-            self.assertEqual(search(db, "曲线叠加", offset=1)[0]["description"], "曲线")
-            self.assertFalse(search(db, "SOURCE"))
-            self.assertFalse(search(db, "' OR 1=1 --"))
-            with self.assertRaises(ValueError):
-                search(db, "*", limit=-1)
+    def test_a_film_is_hashed_once_and_found_after_it_was_moved(self):
+        self.fill()
+        shutil.move(self.own.parent, self.project / "Film/12.24_改名")
+        self.outside.rename(self.root / "media/ball.mp4")
+        with patch.object(locate, "sha256", side_effect=sha256) as hashed:
+            self.assertIn("Film/12.24_改名/own.mp4", self.do("open", 2))
+            self.assertEqual(hashed.call_count, 0)  # the render has written its hash down
+            self.assertIn("media/ball.mp4", self.do("open", 1))
+            self.do("open", 1)
+            self.assertEqual(hashed.call_count, 1)  # the new place is remembered
+        (self.root / "media/ball.mp4").write_bytes(b"another film")
+        with self.assertRaisesRegex(SystemExit, "Error|error|Invalid"):
+            self.do("view", 1, "1-2")
+        with self.assertRaisesRegex(SystemExit, "ours belong in Film/"):
+            self.do("add", movie(Path(self.enterContext(tempfile.TemporaryDirectory())) / "x.mp4", 1), "--title", "a", "--about", "b", "--origin", "c")
 
-    def test_reference_permissions_and_reindex(self):
-        with library(self.path, create=True) as db:
-            for origin, visibility in [
-                ("local", "private"),
-                ("local", "public"),
-                ("external", "private"),
-            ]:
-                ingest(db, self.video, manifest(origin=origin, visibility=visibility), replace=True)
-                with self.assertRaisesRegex(ValueError, "public external"):
-                    approve(db, search(db, "*")[0]["shot"], ["光点"], "basis")
-            data = manifest(origin="external", visibility="public")
-            ingest(db, self.video, data, replace=True)
-            sid = search(db, "*")[0]["shot"]
-            for bad in [[], ["HOST_NOTE"], ["旋转", "/path"], [".."], ["优秀"], ["字幕"] * 13]:
-                with self.assertRaises(ValueError):
-                    approve(db, sid, bad, "basis")
-            with self.assertRaises(ValueError):
-                approve(db, sid, ["旋转"], " ")
-        with self.assertRaisesRegex(ValueError, "No eligible"):
-            freeze(self.path, self.root, "other", "target")
-        self.cli("approve", sid, "光点", "旋转", "--evidence", "authorized")
-        with library(self.path) as db:
-            ingest(db, self.video, data)
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM approvals").fetchone()[0], 1)
-            ingest(db, self.video, dict(data, title="Updated"), replace=True)
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM approvals").fetchone()[0], 0)
+    def test_notes_keep_their_numbers_and_edits_by_hand(self):
+        self.fill()
+        self.do("note", "底线", "数字 0 中间不能有点。", "--source", "用户原话")
+        self.do("note", "反馈", "整体很平淡", "--source", "用户原话", "--film", "片名")
+        self.do("note", "建议", "可以用真实影像。", "--source", "用户原话", "--film", "科普")
+        wishes = self.root / notes.WISHES
+        wishes.write_text(wishes.read_text(encoding="utf-8").replace("不能有点", "不要有点"), encoding="utf-8")
+        self.do("note", "推测", "也许开头太慢\n还没有验证", "--source", "Director", "--film", "片名")
+        self.assertEqual([(n["number"], n["kind"], n["subject"]) for n in notes.read(self.root)],
+                         [(1, "底线", "所有作品"), (3, "建议", "科普"), (2, "反馈", "片名"), (4, "推测", "片名")])
+        self.assertIn("1　底线　所有作品　数字 0 中间不要有点。", self.do("search", "数字"))
+        log = subprocess.run(["git", "-C", str(self.project / ".local"), "log", "--format=%s", "--reverse"], capture_output=True, encoding="utf-8").stdout.split("\n")
+        self.assertEqual(log[:3], ["加入 运气的形状", "加入 片名", "写镜头 运气的形状"])
+        self.assertEqual(log[3:], ["第 1 条 底线：数字 0 中间不能有点。", "第 2 条 反馈：整体很平淡", "第 3 条 建议：可以用真实影像。", "手工修改", "第 4 条 推测：也许开头太慢 还没有验证", ""])
+        with self.assertRaisesRegex(SystemExit, "which film"):
+            self.do("note", "经验", "x", "--source", "y")
 
-    def test_same_work_other_version_and_current_hash_fail_closed(self):
-        with library(self.path, create=True) as db:
-            ingest(db, self.video, manifest(origin="external", visibility="public"))
-            approve(db, 1, ["时间轴"], "ok")
-        with self.assertRaisesRegex(ValueError, "No eligible"):
-            freeze(self.path, self.root, " ＣＹＣＬＥ ", "different-cut")
-        with self.assertRaisesRegex(ValueError, "Work ID"):
-            freeze(self.path, self.root, "other", sha256(self.video))
-        self.video.write_bytes(b"different now")
-        with self.assertRaisesRegex(ValueError, "changed"):
-            freeze(self.path, self.root, "other", "different-cut")
+    def test_the_list_and_the_page_repeat_what_is_stored(self):
+        self.fill()
+        self.do("note", "方向", "<b>面向观众</b>", "--source", "用户原话")
+        listing = (self.root / "总片.md").read_text(encoding="utf-8")
+        self.assertLess(listing.index("- 2　**片名**　自己的片子　0:04"), listing.index("- 1　**运气的形状**　从骰子讲到概率分布　0:06"))
+        self.assertIn("&lt;b&gt;面向观众&lt;/b&gt;", (self.root / "创作库.html").read_text(encoding="utf-8"))
 
-    def test_mixed_corpus_and_revoke(self):
-        with library(self.path, create=True) as db:
-            for i in range(4):
-                path = stripe_movie(self.root / f"{i}.mp4", blue=i * 45)
-                ingest(
-                    db,
-                    path,
-                    manifest(
-                        work=f"w{i}", visibility="public" if i < 3 else "private", origin="external"
-                    ),
-                )
-                if i < 2:
-                    approve(db, i + 1, ["图形"], "host-only")
-        digest = freeze(self.path, self.root, "w0", "target")
-        refs = load_snapshot(self.root, "target", digest)
-        self.assertEqual(len(refs), 1)
-        public, _ = refs[0]
-        self.assertEqual(set(public), {"duration", "tags", "film"})
-        self.assertEqual(public["duration"], 1)
-        self.assertEqual(public["tags"], "图形")
-        with library(self.path) as db:
-            revoke(db, 2)
-        self.assertEqual(load_snapshot(self.root, "target", digest), refs)
-        with self.assertRaisesRegex(ValueError, "No eligible"):
-            freeze(self.path, self.root, "w0", "target")
-        with self.assertRaisesRegex(ValueError, "Wrong reference"):
-            load_snapshot(self.root, "OTHER", digest)
-        with self.assertRaisesRegex(ValueError, "Unexpected"):
-            load_snapshot(self.root, "target", None)
-
-    def set_path(self, digest, text):
-        with library(self.path) as db:
-            db.execute("UPDATE videos SET path=? WHERE digest=?", (text, digest))
-
-    def stored(self):
-        with library(self.path, readonly=True) as db:
-            return dict(db.execute("SELECT digest,path FROM videos").fetchall())
-
-    def shots(self):
-        with library(self.path, readonly=True) as db:
-            return db.execute("SELECT id,first,stop FROM shots ORDER BY id").fetchall()
-
-    def test_external_source_from_another_system(self):
-        outside = tempfile.TemporaryDirectory()
-        self.addCleanup(outside.cleanup)
-        folder = Path(outside.name) / "inbox"
-        folder.mkdir()
-        source = stripe_movie(folder / "参考.mp4", blue=90)
-        spec = self.root / "index.json"
-        spec.write_text(json.dumps(manifest(origin="external")), encoding="utf-8")
-        self.cli("import", source, spec)
-        digest = sha256(source)
-        self.assertEqual(self.stored()[digest], str(source.resolve()))
-        (sid,) = (row[0] for row in self.shots())
-        other = PurePosixPath if os.name == "nt" else PureWindowsPath
-        recorded = other("/srv/media" if other is PurePosixPath else "Z:/Media")
-        self.set_path(digest, str(recorded / "inbox" / "参考.mp4"))
-        paths = self.root / "paths.json"
-        with patch("tools.locate.MAPPING", paths):
-            with self.assertRaises(PathUnresolved):
-                self.cli("view", sid, "--samples", 2)
-            paths.write_text(json.dumps({str(recorded): [str(self.root / "absent")]}), "utf-8")
-            with self.assertRaisesRegex(SourceUnavailable, "not accessible"):
-                self.cli("view", sid, "--samples", 2)
-            paths.write_text(json.dumps({str(recorded): [outside.name]}), "utf-8")
-            self.assertTrue(Path(self.cli("view", sid, "--samples", 2)["sheet"]).is_file())
-            with library(self.path) as db:
-                self.assertEqual(shot(db, sid)["path"], source)
-            self.assertEqual(self.stored()[digest], str(recorded / "inbox" / "参考.mp4"))
-            source.write_bytes(b"edited")
-            with self.assertRaises(SourceChanged):
-                self.cli("view", sid, "--samples", 2)
-
-    def test_reimport_keeps_shot_numbers_across_path_spellings(self):
-        data = manifest(origin="external", visibility="public")
-        with library(self.path, create=True) as db:
-            ingest(db, self.video, data)
-            approve(db, 1, ["光点"], "basis")
-        digest = sha256(self.video)
-        relative = self.video.resolve().relative_to(PROJECT).as_posix()
-        self.assertEqual(self.stored()[digest], relative)
-        before = self.shots()
-        older = str(PureWindowsPath("D:/Projects/vma").joinpath(*relative.split("/")))
-        self.set_path(digest, older)
-        with library(self.path) as db:
-            for replace in (False, True):
-                self.assertFalse(ingest(db, self.video, data, replace=replace)["changed"])
-        self.assertEqual(self.stored()[digest], older)
-        moved = self.root / "moved" / "样片.mp4"
-        moved.parent.mkdir()
-        shutil.move(self.video, moved)
-        with library(self.path) as db:
-            # Unresolved where the old spelling is foreign, unavailable where it is native.
-            with self.assertRaises((PathUnresolved, SourceUnavailable)):
-                shot(db, 1)
-            result = ingest(db, moved, data)
-            self.assertEqual(result["relocated"], True)
-            self.assertEqual(shot(db, 1)["path"], moved.resolve())
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM approvals").fetchone()[0], 1)
-        self.assertEqual(self.shots(), before)
-        self.assertEqual(self.stored()[digest], moved.resolve().relative_to(PROJECT).as_posix())
-
-    def test_swapped_or_escaping_paths_fail_closed(self):
-        other = stripe_movie(self.root / "other.mp4", blue=200)
-        with library(self.path, create=True) as db:
-            ingest(db, self.video, manifest())
-            ingest(db, other, manifest(work="other"))
-        paths = self.stored()
-        a, b = sha256(self.video), sha256(other)
-        self.set_path(a, paths[b])
-        self.set_path(b, paths[a])
-        with library(self.path, readonly=True) as db:
-            for sid in (1, 2):
-                with self.assertRaisesRegex(SourceChanged, "changed"):
-                    shot(db, sid)
-        self.set_path(a, "../outside.mp4")
-        with library(self.path, readonly=True) as db, self.assertRaisesRegex(ValueError, "leaves"):
-            shot(db, 1)
-
-    def test_reading_an_older_catalog_changes_nothing(self):
-        with library(self.path, create=True) as db:
-            ingest(db, self.video, manifest())
-            remember(db, "experience", "cycle", "蓝色", "evidence")
-            remember(db, "preference", "*", "绿色", "user", confirmed=True, level="may")
-            db.execute("DROP TABLE approvals")
-            db.execute("ALTER TABLE memories DROP COLUMN level")
-        catalog = self.path / "catalog.sqlite"
-        before = catalog.read_bytes()
-        self.assertEqual(len(self.cli("search", "*")), 1)
-        self.assertTrue(self.cli("view", 1, "--samples", 2)["sheet"])
-        self.assertEqual(len(self.cli("recall", "蓝色")), 1)
-        levels = lambda: [m["level"] for m in self.cli("recall", "--kind", "preference")]
-        self.assertEqual(levels(), [None])  # nobody has sorted it yet, so it is still listed
-        self.assertEqual(catalog.read_bytes(), before)
-        with library(self.path, readonly=True) as db:
-            with self.assertRaises(Exception):
-                db.execute("INSERT INTO memories(kind,scope,body,source) VALUES (1,2,3,4)")
-        self.cli("classify", 2, "aim", "--source", "用户选定")
-        self.assertEqual(levels(), ["aim"])
-        self.assertEqual(len(self.cli("recall", "--history")), 3)
-
-    def test_memory_separation_and_correction(self):
-        with library(self.path, create=True) as db:
-            for kind in ("feedback", "experience", "inference"):
-                remember(db, kind, "cycle", "蓝色", "evidence")
-            self.assertFalse(recall(db, "蓝色", kind="preference"))
-            with self.assertRaises(ValueError):
-                remember(db, "preference", "*", "蓝色", "guess")
-            with self.assertRaises(ValueError):
-                remember(db, "inference", "*", "蓝色", "guess")
-            with self.assertRaises(ValueError):
-                remember(db, "inference", "cycle", "蓝色", "guess", confirmed=True)
-            agreed = {"confirmed": True, "level": "must"}
-            with self.assertRaisesRegex(ValueError, "type or scope"):
-                remember(db, "preference", "cycle", "蓝色", "user", supersedes=1, **agreed)
-            for level in (None, "always"):
-                with self.assertRaisesRegex(ValueError, "The user decides"):
-                    remember(db, "preference", "*", "蓝色", "user", confirmed=True, level=level)
-            with self.assertRaisesRegex(ValueError, "The user decides"):
-                remember(db, "experience", "cycle", "蓝色", "evidence", level="must")
-            first = remember(db, "preference", "*", "蓝色", "user", **agreed)
-            second = remember(db, "preference", "*", "绿色", "user edit", supersedes=first, **agreed)
-            self.assertEqual([m["id"] for m in recall(db, scope="*")], [second])
-            self.assertEqual(
-                [m["id"] for m in recall(db, scope="*", history=True)], [second, first]
-            )
-            with self.assertRaises(ValueError):
-                withdraw(db, first, "too late")
-            withdraw(db, second, "user changed their mind")
-        self.assertFalse(self.cli("recall", "--kind", "preference"))
-        self.assertEqual(len(self.cli("recall", "--kind", "preference", "--history")), 3)
-        self.assertEqual(len(self.cli("recall", "蓝色")), 3)
-        self.assertFalse(self.cli("search", "蓝色"))
-
-    def test_every_preference_says_how_far_it_binds(self):
-        with library(self.path, create=True) as db:
-            for body, level in (("面向观众", "aim"), ("可以用真实影像", "may"), ("成片 60 帧", "must")):
-                remember(db, "preference", "*", body, "用户原话", confirmed=True, level=level)
-            remember(db, "experience", "cycle", "先做小样", "样片")
-        listed = lambda: {m["body"]: m["level"] for m in self.cli("recall", "--kind", "preference")}
-        self.assertEqual(listed(), {"成片 60 帧": "must", "可以用真实影像": "may", "面向观众": "aim"})  # none is held back
-        for wrong in ((1, "aim"), (4, "may"), (9, "may")):
-            with self.subTest(wrong), self.assertRaises(ValueError):
-                self.cli("classify", *wrong, "--source", "用户选定")
-        new = self.cli("classify", 1, "may", "--source", "用户选定")["id"]
-        self.assertEqual(listed()["面向观众"], "may")
-        moved = self.cli("recall", "面向观众")[0]
-        self.assertEqual((moved["id"], moved["supersedes"], moved["source"]), (new, 1, "用户原话\n定为建议：用户选定"))
-
-    def test_recall_lists_every_preference(self):
-        with library(self.path, create=True) as db:
-            for n in range(105):
-                remember(db, "preference", "*", f"偏好 {n}", "user", confirmed=True, level="must")
-                remember(db, "experience", "cycle", f"经验 {n}", "evidence")
-            self.assertEqual(len(recall(db, kind="preference")), 105)
-            self.assertEqual(len(recall(db)), 10)
-        listed = self.cli("recall", "--kind", "preference")
-        self.assertEqual(len(listed), 105)
-        self.assertEqual(listed[-1]["body"], "偏好 0")
-        self.assertEqual(len(self.cli("recall", "--kind", "preference", "--offset", 100)), 5)
-        self.assertEqual(len(self.cli("recall", "--kind", "preference", "--limit", 3)), 3)
-        self.assertEqual(len(self.cli("recall", "--kind", "experience")), 10)
-        with self.assertRaises(ValueError), library(self.path, readonly=True) as db:
-            recall(db, limit=101)
+    def test_history_has_no_remote_and_takes_only_what_it_is_given(self):
+        self.fill()
+        note = self.root / "a.md"
+        note.write_text("一", encoding="utf-8")
+        self.assertTrue(keep("first", note, home=self.root.parent))
+        self.assertFalse(keep("again", note, home=self.root.parent))
+        for i in range(6):  # several commands may finish at the same moment
+            (self.root / f"b{i}.md").write_text(str(i), encoding="utf-8")
+        with ThreadPoolExecutor(6) as pool:
+            self.assertEqual(list(pool.map(lambda i: keep(f"b{i}", self.root / f"b{i}.md", home=self.root.parent), range(6))), [True] * 6)
+        git = lambda *a: subprocess.run(["git", "-C", str(self.root.parent), *a], capture_output=True, encoding="utf-8").stdout
+        self.assertEqual(git("remote"), "")
+        self.assertEqual(sorted(git("ls-files", "-z").split("\0")), ["", "creative/a.md", *(f"creative/b{i}.md" for i in range(6)), "creative/总片.md", "creative/片库.sqlite"])
 
 
 if __name__ == "__main__":

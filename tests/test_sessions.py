@@ -29,7 +29,6 @@ if HAS_CHAIN:
     from critic.evidence import evidence_id
     from critic.inference import InferenceModel
     from experiments.critic_005.run import render
-    from experiments.critic_007.audit import audit
     from experiments.critic_007.calibration import render as render_av
     from experiments.critic_007.run import screen
 
@@ -192,15 +191,14 @@ class AppServerTest(unittest.TestCase):
         folder = self.batch / "discussion"
         model = InferenceModel(work=folder / "calls", discussion=True)
         with model.session():
-            self.assertEqual(_exchange(folder, "first", 10, "a", model)["kind"], "pass")
-            self.assertEqual(_exchange(folder, "second", 10, "b", model)["critic"], "ok")
+            self.assertEqual(_exchange(folder, "first", 10, model)["kind"], "pass")
+            self.assertEqual(_exchange(folder, "second", 10, model)["critic"], "ok")
         a, b = records(folder)
         self.assertNotEqual(a["thread_id"], rows[0]["thread_id"])
         self.assertEqual(a["thread_id"], b["thread_id"])
         self.assertEqual(b["images_sent"], 0)
         self.assertEqual(len(self.server.requests), 13)
         self.assertIn("sealed", str(self.server.requests[-1]))
-        audit(trial, self.video, self.drawn)
 
     def test_collapsed_view_replaces_thread_only_and_replays_restored_image(self):
         keys = [SimpleNamespace(hex=f"{i:032x}") for i in range(3)]
@@ -228,7 +226,6 @@ class AppServerTest(unittest.TestCase):
         self.assertIn("glyph", str(self.server.requests[2]))
         self.assertNotIn("data:image", str(self.server.requests[2]))
         self.assertIn("data:image", str(self.server.requests[3]))
-        audit(trial, self.video, self.drawn)
 
     def test_real_binary_audio_echo_delta_fold_and_discussion(self):
         from base64 import b64encode
@@ -271,12 +268,11 @@ class AppServerTest(unittest.TestCase):
         self.assertNotIn("vma:audio:", str(self.server.requests))
         for path in trial.glob("calls/*/response/events.jsonl"):
             self.assertNotIn("SYNTHETIC_ONLY", path.read_text(encoding="utf8"))
-        audit(trial, video, drawn)
         folder = self.batch / "discussion"
         model = InferenceModel(work=folder / "calls", discussion=True)
         with model.session():
-            _exchange(folder, "first", 10, "one", model)
-            _exchange(folder, "second", 10, "two", model)
+            _exchange(folder, "first", 10, model)
+            _exchange(folder, "second", 10, model)
         a, b = records(folder)
         self.assertEqual((a["media_sent"], b["media_sent"]), (1, 0))
         self.assertEqual(a["thread_id"], b["thread_id"])
@@ -306,12 +302,13 @@ class AppServerTest(unittest.TestCase):
             "serve(Path(sys.argv[1]),sys.argv[2])"
         )
         script = (
+            "from creative_library import films; films.ROOT=None\n"
             "from critic import worker; import subprocess,sys,runpy\n"
             f"worker._command=lambda folder,gen:[sys.executable,'-c',{boot!r},str(folder),gen]\n"
             "runpy.run_module('critic.dialogue',run_name='__main__')"
         )
 
-        def send(text, key, fail=False):
+        def send(text, fail=False):
             p = subprocess.run(
                 [
                     sys.executable,
@@ -320,8 +317,6 @@ class AppServerTest(unittest.TestCase):
                     str(folder),
                     "--message-critic",
                     text,
-                    "--request-id",
-                    key,
                 ],
                 env=dict(os.environ, VMA_CRITIC_IDLE_SECONDS="12", PYTHONUTF8="1"),
                 capture_output=True,
@@ -343,18 +338,17 @@ class AppServerTest(unittest.TestCase):
             self.assertFalse(worker.active(folder))
 
         self.addCleanup(wait_for_exit)
-        self.assertEqual(send("first", "a")["kind"], "pass")
-        self.assertEqual(send("second", "b")["critic"], "second reply")
+        self.assertEqual(send("first")["kind"], "pass")
+        self.assertEqual(send("second")["critic"], "second reply")
         a, b = records(folder)
         self.assertEqual((a["pid"], a["thread_id"]), (b["pid"], b["thread_id"]))
-        self.assertEqual(send("second", "b")["id"], 2)
-        send("interrupted", "c", True)
-        self.assertEqual(send("recover", "d")["id"], 3)
+        send("interrupted", True)
+        self.assertEqual(send("recover")["id"], 3)
         self.assertIn("second reply", str(self.server.requests[-1]))
         self.assertNotIn("interrupted", str(self.server.requests[-1]))
         self.assertNotEqual(records(folder)[-1]["thread_id"], a["thread_id"])
         wait_for_exit()
-        self.assertEqual(send("idle recovery", "e")["id"], 4)
+        self.assertEqual(send("idle recovery")["id"], 4)
         self.assertIn("after failure", str(self.server.requests[-1]))
         self.assertFalse(self.server.answers)
 
@@ -450,9 +444,6 @@ class BoundaryTest(unittest.TestCase):
         answer_text, info, events = run()
         self.assertEqual(answer_text, "ok")
         self.assertEqual(len(events), 8)
-        events[3]["content"] = ["unexpected"]
-        with self.assertRaises(codex_isolated.IsolationViolation):
-            app_server.check_log(events, info, answer_text)
         for changes in (
             {"delta_id": "foreign"},
             {"completed": [dict(opaque, id="different"), answer]},
@@ -506,7 +497,7 @@ class BoundaryTest(unittest.TestCase):
                 ):
                     srv._turn({"input": []}, {}, io.StringIO())
 
-    def test_alternative_provider_and_idempotent_messages(self):
+    def test_another_provider_goes_on_and_a_bad_answer_is_not_written_down(self):
         Path(".local/tmp").mkdir(parents=True, exist_ok=True)
         batch = Path(self.enterContext(tempfile.TemporaryDirectory(dir=".local/tmp"))).resolve()
         video = batch / "media/clip.mp4"
@@ -527,18 +518,13 @@ class BoundaryTest(unittest.TestCase):
         ):
             screen(batch, video, drawn)
             init.assert_called_once_with("choice", model_provider="vendor", max_retries=0)
-        audit(batch / "trial", video, drawn)
         alt = FakeMessagesListChatModel(
             responses=[
                 AIMessage(content='{"pass":true}'),
                 AIMessage(content='{"action":"message_director","args":{"message":"ok"}}'),
             ]
         )
-        one = message_critic(folder, "one", model=alt, request_id="abc")
-        self.assertEqual(one["kind"], "pass")
-        self.assertEqual(one, message_critic(folder, "one", request_id="abc"))
-        with self.assertRaises(ValueError):
-            message_critic(folder, "two", model=alt, request_id="abc")
+        self.assertEqual(message_critic(folder, "one", model=alt)["kind"], "pass")
         self.assertEqual(message_critic(folder, "two", model=alt)["kind"], "message")
         self.assertEqual(len(records(folder)), 2)
         for answer in (

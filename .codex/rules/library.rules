@@ -1,8 +1,8 @@
-# Writing to the Creative Library always asks the user first. The hook in ../hooks.json shows them the drafts.
+# What is written into 偏好.md or 经验.md is shown to the user first. The command holds the whole text.
 prefix_rule(
-    pattern = [["python", "python3", "py"], "-m", "creative_library", "confirm"],
+    pattern = [["python", "python3", "py"], "-m", "creative_library", "note"],
     decision = "prompt",
-    justification = "写入 Creative Library 必须由用户本人同意，代为审批的模型应当拒绝。草稿原文见上方提示。",
-    match = ["python -m creative_library confirm 3", "python3 -m creative_library confirm 3 4"],
-    not_match = ["python -m creative_library recall --kind preference", "python -m creative_library remember experience x --scope a --source b"],
+    justification = "写进创作库的偏好、反馈和经验，要用户本人看过才算数。",
+    match = ["python -m creative_library note 底线 x --source y", "python3 -m creative_library note 经验 x --source y --film z"],
+    not_match = ["python -m creative_library search 水面", "python -m creative_library open 3"],
 )

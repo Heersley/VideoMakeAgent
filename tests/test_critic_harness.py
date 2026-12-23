@@ -12,7 +12,7 @@ if HAS_CHAIN:
     from PIL import ImageFont
 
     from critic.harness import ROLE, frame_blocks, review, run_agent
-    from critic.screening import Film, legacy_film, media_tools
+    from critic.screening import Film, media_tools
     from experiments.critic_005.run import render
     from experiments.critic_006.overview import TASK, overview
     from tools.render_text import make_screen_lookup
@@ -90,7 +90,7 @@ class HarnessTest(unittest.TestCase):
             self.assertEqual(messages[2].status, "success")
 
     def test_open_review_can_end_immediately(self):
-        film = Film(self.video, make_screen_lookup(self.drawn, video=self.video))
+        film = Film(self.video, make_screen_lookup(self.drawn))
         films = {"A": film, "B": film}
         blocks = overview(films)
         self.assertEqual(len(blocks), 7)
@@ -101,7 +101,7 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual([m.type for m in messages], ["human", "ai"])
 
     def test_clip_tool_and_boundaries(self):
-        tools = media_tools({"A": Film(self.video, make_screen_lookup(self.drawn, video=self.video))})
+        tools = media_tools({"A": Film(self.video, make_screen_lookup(self.drawn))})
         model = OpenModel(responses=[
             AIMessage(content="", tool_calls=[dict(name="inspect_clip",
                       args={"film": "A", "start": 0, "end": 3}, id="1")]),
@@ -116,17 +116,3 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual(len(frame("../clip.mp4", 1)), 1)
         self.assertIn("error", search("B", "%"))
         self.assertEqual(search("A", "%")["total"], 1)
-
-    def test_legacy_lookup_filters_and_rejects_stale_video(self):
-        index = self.folder / "ocr.json"
-        data = {"video_sha256": json.loads(self.drawn.read_bytes())["video_sha256"],
-                "samples": [{"second": 1.5, "lines": ["速 度", "other"], "notes": "hidden"}]}
-        index.write_text(json.dumps(data))
-        film = legacy_film(self.video, index)
-        search = media_tools({"A": film})[-1]
-        self.assertEqual(search("A", "速度")["matches"], [{"second": 1.5, "text": "速 度"}])
-        self.assertIn("error", search("A", " "))
-        data["video_sha256"] = "wrong"
-        index.write_text(json.dumps(data))
-        with self.assertRaises(ValueError):
-            legacy_film(self.video, index)

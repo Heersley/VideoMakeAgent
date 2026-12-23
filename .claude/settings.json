@@ -1,22 +1,5 @@
 {
   "permissions": {
-    "ask": [
-      "Bash(*creative_library confirm*)",
-      "Bash(*creative_library --root * confirm*)"
-    ]
-  },
-  "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "Bash|Write|Edit",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/creative_library/gate.py\" claude || python \"$CLAUDE_PROJECT_DIR/creative_library/gate.py\" claude",
-            "timeout": 10
-          }
-        ]
-      }
-    ]
+    "ask": ["Bash(*creative_library note *)", "Edit(.local/creative/*.md)"]
   }
 }

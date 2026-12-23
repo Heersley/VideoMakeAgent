@@ -1,6 +1,6 @@
 # 查询画面文字与复核来源
 
-避免抽帧漏字时，直接查画面上的字幕、标题、公式和标注等绘制记录。视频无需先有剧本。Critic 的默认工具只返回与成片绑定的画面文字、类别和时间。制作时仍可使用原有的剧本和旁白稿查询入口。是否显示、是否可读要回看画面，是否发声要回听音轨。
+避免抽帧漏字时，直接查画面上的字幕、标题、公式和标注等绘制记录。视频无需先有剧本。Critic 的默认工具只返回画面文字、类别和时间。制作时仍可使用原有的剧本和旁白稿查询入口。是否显示、是否可读要回看画面，是否发声要回听音轨。
 
 ```python
 from tools.render_text import RenderText, make_screen_lookup
@@ -9,9 +9,9 @@ trace = RenderText(fps=30)
 for n, canvas in enumerate(canvases):
     trace.frame(n)
     trace.draw(lambda s: canvas.text((80, 200), s, font=font), f"第 {n//30 + 1} 秒")
-# 完成编码后绑定成片
+# 完成编码后保存，和成片放在一起
 trace.save("drawn.json", video="cut.mp4")
-find_screen_text = make_screen_lookup("drawn.json", video="cut.mp4")
+find_screen_text = make_screen_lookup("drawn.json")
 print(find_screen_text("第 2 秒"))
 ```
 
@@ -55,11 +55,11 @@ trace.save("drawn.json", video="cut.mp4")
 ```python
 from tools.render_text import make_lookup
 
-find_text = make_lookup("script.json", "drawn.json", video="cut.mp4")
+find_text = make_lookup("script.json", "drawn.json")
 print(find_text("斜率"))
 ```
 
-尚未渲染时只传剧本路径。返回的 `script` 表示写过，`drawn` 表示提交过绘制。没有提供绘制记录时不返回该字段。查询忽略空白，按字面匹配。绑定后若作品有新版本，应重新创建查询函数。绑定时检查剧本哈希，传入视频时还会检查视频哈希。
+尚未渲染时只传剧本路径。返回的 `script` 表示写过，`drawn` 表示提交过绘制。没有提供绘制记录时不返回该字段。查询忽略空白，按字面匹配。作品有新版本时，用新的绘制记录重新创建查询函数。首评入口会核对绘制记录和影片是否一样长。
 
 若宿主使用 LangChain，可选地将同一函数包装成工具。本地已用 `langchain-core==1.9.4` 验证以下调用，无需模型密钥。
 
@@ -91,7 +91,7 @@ python tools/text_review.py .local/timeline.json --video .local/render.mp4 --out
 
 默认识别整帧。若字幕固定在画面下方，添加 `--region bottom` 只检查画面底部 20% 的字幕，标注仍检查全图。对兼容的旧脚本，可以用 Python 文件替换 JSON 输入，程序只读取形如 `sub(t, [(起始秒, 结束秒, 文字), ...])` 的字面量，不导入或运行脚本。普通绘图函数中的片名、公式与动态数字不会自动进入清单。
 
-- `review.md` 可全文搜索，`review.json` 记录来源及成片 SHA-256、时间、从零起算的帧号、OCR 原文与状态。不同版本不混用。
+- `review.md` 可全文搜索，`review.json` 记录时间、从零起算的帧号、OCR 原文与状态。不同版本不混用。
 - **抽查匹配** 表示该时间段中点附近有一帧识别到了整行文字。比较忽略空白、句末部分标点和百分号宽度。仍需结合字号、位置、时长和遮挡判断观看效果。
 - **需回看** 表示未匹配。原片可能有文字被拆行、淡入、误识别或实际缺失。先看原帧及相邻画面，再决定处理方式。
 - **未核实** 包括未提供视频、未取到区间内有效帧和旁白稿。旁白稿需要核对音轨，不能由画面证明。

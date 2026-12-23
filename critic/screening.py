@@ -1,7 +1,6 @@
 """Media tools for an open review. File paths and indexes stay on the host."""
 import base64
 import io
-import json
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -11,19 +10,12 @@ import cv2
 
 from critic.harness import _register_media, frame_blocks
 from experiments.critic_001.visual import samples, sheets
-from tools.text_review import sha256
 
 
 @dataclass(frozen=True)
 class Film:
     video: Path
     lookup: Callable[[str], dict]
-    expected: str | None = None
-
-    def checked_video(self):
-        if self.expected is not None and sha256(self.video) != self.expected:
-            raise RuntimeError("Reference media changed")
-        return self.video
 
 
 def _timing(video):
@@ -43,7 +35,9 @@ def duration(video):
     return count / fps
 
 
-def _overview(video, film, start, end, pages, count, fps):
+def overview(video, film, start, end, pages):
+    """Pages of twelve moments each, spread over a span, with their times."""
+    count, fps = _timing(video)
     first = math.ceil(start * fps)
     stop = min(count, math.ceil(end * fps))
     if stop <= first:
@@ -60,27 +54,11 @@ def _overview(video, film, start, end, pages, count, fps):
     return blocks
 
 
-def legacy_film(video, index):
-    """Fallback for older videos without render-time text records."""
-    data = json.loads(index.read_bytes())
-    if sha256(video) != data["video_sha256"]:
-        raise ValueError("OCR index belongs to another cut")
-
-    def lookup(query):
-        needle = "".join(query.split())
-        hits = [{"second": row["second"], "text": line}
-                for row in data["samples"] for line in row["lines"]
-                if needle in "".join(line.split())]
-        return {"source": "OCR 每秒一次，可能漏字或误读", "matches": hits[:20], "total": len(hits)}
-
-    return Film(video, lookup)
-
-
 def media_tools(films: dict[str, Film], *, playback=None, image_limit=60):
     def inspect_frame(film: str, second: float) -> list:
         """按作品编号和秒数查看一帧。"""
         try:
-            return frame_blocks(films[film].checked_video(), second)
+            return frame_blocks(films[film].video, second)
         except (ValueError, KeyError):
             return [{"type": "text", "text": "作品编号或秒数不可用。"}]
 
@@ -90,14 +68,14 @@ def media_tools(films: dict[str, Film], *, playback=None, image_limit=60):
             return [{"type": "text", "text": "pages 可用 0（六帧）或 1 至 6（概览页数）。"}]
         if film not in films or not (math.isfinite(end) and 0 <= start < end):
             return [{"type": "text", "text": "作品编号或区间不可用。"}]
-        video = films[film].checked_video()
+        video = films[film].video
         blocks = []
         try:
             count, fps = _timing(video)
             if end > count / fps:
                 return [{"type": "text", "text": "无法读取该区间。"}]
             if pages:
-                return _overview(video, film, start, end, pages, count, fps)
+                return overview(video, film, start, end, pages)
             for i in range(6):
                 second = start + (end-start) * i / 6
                 blocks.extend(frame_blocks(video, second, max_edge=768))

@@ -2,7 +2,6 @@
 listener or credential in commands. The host itself (Codex App Server or Claude Code) is chosen
 by VMA_CRITIC_BACKEND and opened through the providers module."""
 
-import hashlib
 import json
 import os
 import sqlite3
@@ -65,7 +64,7 @@ def signature():
         os.getenv("VMA_CRITIC_IDLE_SECONDS"),
         [(p.name, p.stat().st_mtime_ns) for p in sources],
     ]
-    return hashlib.sha256(json.dumps(data).encode()).hexdigest()
+    return json.dumps(data)
 
 
 def idle_seconds():
@@ -141,13 +140,15 @@ def _row(db):
     return db.execute("SELECT * FROM slot WHERE id=1").fetchone()
 
 
-def exchange(folder, message, limit, request_id):
+def exchange(folder, message, limit, library=None):
+    from critic.dialogue import history
+
     idle_seconds()
-    config = signature()
+    config, before = signature(), len(history(folder))
     with lease(folder / "client.lock") as free, closing(_mailbox(folder)) as db:
         if not free:
             raise RuntimeError("Another exchange is in progress")
-        payload = json.dumps([message, limit, request_id], ensure_ascii=False)
+        payload = json.dumps([message, limit, library and str(library)], ensure_ascii=False)
         with db:
             db.execute("BEGIN IMMEDIATE")
             row = _row(db)
@@ -190,15 +191,11 @@ def exchange(folder, message, limit, request_id):
             ):
                 break
             time.sleep(POLL)
-        # A worker may have committed and then died before returning the receipt.
-        from critic.dialogue import _connect, _receipt, _verified_review
-
-        with closing(_connect(folder, readonly=True)) as history:
-            _verified_review(history, folder)
-            saved = _receipt(history, request_id, message)
-            if saved:
-                return saved
-        raise RuntimeError(f"Critic worker interrupted. Check history before retrying {request_id}")
+        # A worker may have written its turn down and died before it could answer.
+        for turn in history(folder)[before:]:
+            if turn["director"] == message:
+                return {k: turn[k] for k in ("id", "kind", "critic")}
+        raise RuntimeError("Critic worker interrupted. This turn was not written down, send it again")
 
 
 def serve(folder, generation):
@@ -234,9 +231,9 @@ def serve(folder, generation):
                 with db:
                     db.execute("UPDATE slot SET state='running', payload=NULL WHERE id=1")
                 try:
-                    message, limit, key = json.loads(row["payload"])
+                    message, limit, library = json.loads(row["payload"])
                     bridge.action_budget = limit
-                    reply = _exchange(folder, message, limit, key, bridge)
+                    reply = _exchange(folder, message, limit, bridge, library)
                 except Exception as exc:  # noqa: BLE001 - report a sanitized failure across IPC, then exit
                     # Never continue from a remote transcript which SQLite didn't commit.
                     reply = {"error": f"Critic turn aborted ({type(exc).__name__}). Check calls/"}

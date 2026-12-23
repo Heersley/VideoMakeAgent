@@ -1,5 +1,4 @@
 """Timed source (optional), draw records and separate production and screen lookups."""
-import hashlib
 import json
 import math
 from pathlib import Path
@@ -9,7 +8,7 @@ from .text_review import sha256, validate
 
 def load_script(path):
     raw = Path(path).read_bytes()
-    return validate(json.loads(raw.decode("utf-8-sig"))), hashlib.sha256(raw).hexdigest()
+    return validate(json.loads(raw.decode("utf-8-sig")))
 
 
 class RenderText:
@@ -18,7 +17,7 @@ class RenderText:
     def __init__(self, script=None, fps=30):
         if type(fps) not in (float, int) or not math.isfinite(fps) or fps <= 0:
             raise ValueError("Invalid frame rate")
-        self.script, self.script_hash = load_script(script) if script is not None else ([], None)
+        self.script = load_script(script) if script is not None else []
         self.fps = fps
         self.index = -1
         self._spans = []
@@ -51,25 +50,17 @@ class RenderText:
         frames = self.index + 1
         cues = [dict(s, start=s["start_frame"]/self.fps, end=s["end_frame"]/self.fps)
                 for s in self._spans]
-        data = dict(script_sha256=self.script_hash, video_sha256=sha256(video) if video else None,
-                    fps=self.fps, frames=frames, cues=cues)
+        data = dict(video_sha256=sha256(video) if video else None, fps=self.fps, frames=frames, cues=cues)
         with Path(path).open("x", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
 
 
-def make_lookup(script, drawn=None, *, video=None):
+def make_lookup(script, drawn=None):
     """Bind files at setup time. The agent supplies only a substring."""
-    planned, expected = load_script(script)
-    sources = {"script": planned}
+    sources = {"script": load_script(script)}
     if drawn is not None:
-        record = json.loads(Path(drawn).read_bytes())
-        if record["script_sha256"] != expected:
-            raise ValueError("Script changed after rendering")
-        if video is not None and record["video_sha256"] != sha256(video):
-            raise ValueError("Video does not match this record")
-        sources["drawn"] = validate(record["cues"]) if record["cues"] else []
-    elif video is not None:
-        raise ValueError("Checking a video requires a draw record")
+        cues = json.loads(Path(drawn).read_bytes())["cues"]
+        sources["drawn"] = validate(cues) if cues else []
 
     def find_text(query: str) -> dict:
         """按关键词查当前作品的剧本和绘制记录。时间单位为秒。未命中不能证明缺失，旁白稿不代表已录音。"""
@@ -82,12 +73,9 @@ def make_lookup(script, drawn=None, *, video=None):
     return find_text
 
 
-def make_screen_lookup(drawn, *, video):
+def make_screen_lookup(drawn):
     """Bind one render's visual text without opening any authoring files."""
-    record = json.loads(Path(drawn).read_bytes())
-    if record.get("video_sha256") != sha256(Path(video)):
-        raise ValueError("Video does not match this record")
-    cues = record["cues"]
+    cues = json.loads(Path(drawn).read_bytes())["cues"]
     if not isinstance(cues, list):
         raise ValueError("Invalid draw record")
     visual = [c for c in (validate(cues) if cues else []) if c["kind"] in ("subtitle", "label")]

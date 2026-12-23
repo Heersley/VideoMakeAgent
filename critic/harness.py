@@ -58,7 +58,7 @@ def frame_blocks(video, second, *, max_edge=1280):
 def review(model, video, drawn, task, overview, *, limit=DEFAULT_ACTION_BUDGET, role=ROLE):
     """Use fresh in-memory graph state per review. No production files in messages."""
     video = Path(video)
-    find_screen_text = make_screen_lookup(drawn, video=video)
+    find_screen_text = make_screen_lookup(drawn)
 
     def inspect_frame(second: float) -> list:
         """查看本片指定秒数的一张解码画面。传入非负秒数，须小于片长。"""
@@ -90,15 +90,15 @@ def run_turn(model, messages, tools, *, limit, role):
         names.add(name)
     from critic.inference import InferenceModel
 
-    # The protocol counts restorations as observations. Bookkeeping has its
-    # own finite quota and cannot increase the observation limit.
+    # Restoring counts as an observation. Bookkeeping and looking at references
+    # have their own finite quotas and take nothing away from the film.
     ceiling = limit
     if isinstance(model, InferenceModel) and model.context is not None:
         if model.action_budget != limit:
             raise ValueError("Mismatched observation budget")
-        tools = [model.context.archive.capture(tool) for tool in tools]
+        tools = [model.context.archive.capture(model.context.counted(tool)) for tool in tools]
         tools.append(model.context.tool())
-        ceiling += limit
+        ceiling += limit + model.references
     graph = create_agent(
         model,
         tools=tools,

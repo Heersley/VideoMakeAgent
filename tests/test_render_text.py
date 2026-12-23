@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 from tools.render_text import RenderText, make_lookup, make_screen_lookup
-from tools.text_review import report
+from tools.text_review import report, sha256
 
 
 class RenderTextTest(unittest.TestCase):
@@ -48,22 +48,6 @@ class RenderTextTest(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             record.save(self.log)
 
-    def test_rejects_mixed_versions(self):
-        record = RenderText(self.script, 30)
-        record.frame(0)
-        video = self.script.with_name("video")
-        video.write_bytes(b"first")
-        record.save(self.log, video=video)
-        self.assertEqual(make_lookup(self.script, self.log, video=video)("本金")["drawn"], [])
-        video.write_bytes(b"second")
-        with self.assertRaises(ValueError):
-            make_lookup(self.script, self.log, video=video)
-        with self.assertRaises(ValueError):
-            report(self.log, video=video)
-        self.script.write_text(self.script.read_text() + " ")
-        with self.assertRaises(ValueError):
-            make_lookup(self.script, self.log)
-
     def test_invalid_draw_or_order(self):
         record = RenderText(self.script, 30)
         with self.assertRaises(ValueError):
@@ -85,14 +69,12 @@ class RenderTextTest(unittest.TestCase):
         data["cues"][0]["note"] = "private"
         data["cues"].append(dict(kind="narration", start=0, end=1, text="利率旁白"))
         self.log.write_text(json.dumps(data))
-        lookup = make_screen_lookup(self.log, video=video)
+        self.assertEqual(data["video_sha256"], sha256(video))
+        lookup = make_screen_lookup(self.log)
         result = lookup("利率")
         self.assertEqual(result["total"], 1)
         self.assertEqual(set(result["matches"][0]), {"start", "end", "text", "kind"})
         self.assertEqual(lookup("旁白")["total"], 0)
-        video.write_bytes(b"two")
-        with self.assertRaises(ValueError):
-            make_screen_lookup(self.log, video=video)
 
     @unittest.skipUnless(importlib.util.find_spec("langchain_core"), "optional LangChain Core")
     def test_tool_only_exposes_query(self):

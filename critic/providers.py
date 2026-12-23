@@ -93,7 +93,7 @@ class ChatAPI:
             self.endpoint,
             json={
                 "model": self.model,
-                "messages": request.chat_input(info),
+                "messages": request.chat_input(self.transport),
                 "stream": False,
             },
         )
@@ -127,7 +127,7 @@ class LangChainChat:
 
     def complete(self, request, info, folder):
         info["model"] = self.name
-        system, user = request.chat_input(info)
+        system, user = request.chat_input(self.transport)
         reply = self.model.invoke(
             [
                 SystemMessage(content=system["content"]),

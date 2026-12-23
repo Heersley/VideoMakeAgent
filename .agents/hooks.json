@@ -1,15 +1,9 @@
 {
-  "creative-library-consent": {
+  "library-notes": {
     "PreToolUse": [
       {
         "matcher": "run_command",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 creative_library/gate.py antigravity || python3 ../creative_library/gate.py antigravity || python creative_library/gate.py antigravity || python ../creative_library/gate.py antigravity",
-            "timeout": 10
-          }
-        ]
+        "hooks": [{"type": "command", "command": "python3 .agents/ask.py || python .agents/ask.py", "timeout": 10}]
       }
     ]
   }

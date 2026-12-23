@@ -281,8 +281,7 @@ def clip_tool(films, sample, playback, image_limit):
             or (mode == "audio" and fps)
         ):
             return [_text("请核对起止秒数、fps 和模式。pages 仅用于 sample。")]
-        # The path and the expected hash come from the host, never from arguments.
-        video = films[film].checked_video()
+        video = films[film].video  # the path comes from the host, never from arguments
         from critic.screening import duration
 
         try:

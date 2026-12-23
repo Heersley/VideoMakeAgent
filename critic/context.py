@@ -3,9 +3,10 @@
 import json
 import os
 from dataclasses import dataclass
+from functools import wraps
 
 from critic.evidence import evidence_id
-from critic.protocol import ACTION_NAMES, DEFAULT_ACTION_BUDGET, MANAGE
+from critic.protocol import ACTION_NAMES, DEFAULT_ACTION_BUDGET, MANAGE, about_reference
 
 
 class CapacityError(ValueError):
@@ -213,6 +214,19 @@ class Context:
         self.limits = limits
         self.playback = playback
         self.window = None
+        self.left = {False: 0, True: 0}  # looks that remain: at the film, at references
+
+    def counted(self, tool):
+        """A look is refused once its own quota is used up. The Critic then decides what to do instead."""
+
+        @wraps(tool)
+        def look(**given):
+            reference = about_reference({"name": tool.__name__, "args": given})
+            if not self.left[reference]:
+                return [{"type": "text", "text": f"{'查参考片' if reference else '看本片'}的次数用完了，这次没有返回内容。"}]
+            return tool(**given)
+
+        return look
 
     def tool(self):
         def manage_context(operation: str, evidence: str, summary: str = "") -> dict:
