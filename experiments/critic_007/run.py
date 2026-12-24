@@ -19,12 +19,14 @@ from experiments.critic_001.visual import save
 from tools.history import LOCAL, keep
 from tools.render_text import make_screen_lookup
 
-TASK = "请独立评审这部作品。用户偏好是作品面向观众，优先整体质量、艺术表现与创意，阅读体验其次。"
+TASK = "请独立评审这部作品。用户偏好是作品面向观众，内容要适合它的受众，优先整体质量、艺术表现与创意，阅读体验其次。"
 LIMIT = DEFAULT_ACTION_BUDGET
 
 
-def opening(video, references=()):
-    return [TASK, f"作品编号 A，时长 {duration(video)} 秒。", *about_references(references)]
+def opening(video, references=(), audience=None):
+    """All that the Critic is told. audience: whom the film is for, only where the user has said so."""
+    about = [f"用户说明，作品面向{audience}。"] if audience else []
+    return [TASK, *about, f"作品编号 A，时长 {duration(video)} 秒。", *about_references(references)]
 
 
 def same_length(video, drawn):
@@ -33,11 +35,11 @@ def same_length(video, drawn):
     return abs(record["frames"] / record["fps"] - duration(video)) < 0.1
 
 
-def screen(batch, video, drawn, *, model=None, library=None):
+def screen(batch, video, drawn, *, model=None, library=None, audience=None):
     if not same_length(video, drawn):
         raise ValueError("The text record does not belong to this film: their lengths differ")
     references = shelf(library)
-    content = [{"type": "text", "text": text} for text in opening(video, references)]
+    content = [{"type": "text", "text": text} for text in opening(video, references, audience)]
     trial = batch / "trial"
     trial.mkdir()
     context = Context(MediaStore(trial), Limits.configured())
@@ -67,11 +69,12 @@ if __name__ == "__main__":
     parser.add_argument("batch", type=Path, help="a new folder, such as .local/reviews/12.23/片名_V1")
     for key in ("video", "drawn"):
         parser.add_argument(key, type=Path)
+    parser.add_argument("--audience", help="whom the film is for, in the user's own words, such as 信息学竞赛选手")
     args = parser.parse_args()
     settings()
     batch = args.batch.resolve()
     batch.mkdir(parents=True, exist_ok=True)
-    screen(batch, args.video, args.drawn, library=ROOT)
+    screen(batch, args.video, args.drawn, library=ROOT, audience=args.audience)
     if batch.is_relative_to(LOCAL / "reviews"):
         keep(f"首评 {batch.name}", *(batch / "trial" / name for name in ("raw.md", "messages.json", "result.json")))
     print(batch / "trial/raw.md")

@@ -404,6 +404,15 @@ class ClaudeSessionTest(unittest.TestCase):
             self.one({"sleep": 3, "text": "{}"})
         self.assertEqual(self.one({"text": "```json\n{}\n```"}), "{}")
 
+        # A network hiccup is no violation. Claude Code sends the same request again by itself.
+        retry = {"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 10,
+                 "retry_delay_ms": 599, "error_status": None, "error": "unknown"}
+        self.assertEqual(self.one({"events": [retry, message(text), done]}), "{}")
+        stream = cc.Stream(init={"session_id": "s", "model": "claude-opus-5-5"})
+        for event in (retry, message(text), done):
+            stream.feed({**event, "session_id": "s"})
+        self.assertEqual(stream.finish()[1]["retries"], 1)
+
     def test_deadline_covers_a_request_the_cli_never_reads(self):
         (self.state / "stall").touch()
         history = [{"role": "human", "content": ["x" * 4_000_000], "calls": []}]

@@ -73,6 +73,14 @@ class DialogueTest(unittest.TestCase):
         self.assertEqual(len(model.seen), 1)
         self.assertEqual(history(self.session), [])
 
+    def test_the_critic_is_told_whom_the_film_is_for_only_if_the_user_said_so(self):
+        model = says('{"final":"finding"}')
+        screen(self.batch, self.video, self.drawn, model=model, audience="信息学竞赛选手")
+        packet = rows(model.seen[0])
+        self.assertEqual(
+            packet[-1]["content"], [TASK, "用户说明，作品面向信息学竞赛选手。", "作品编号 A，时长 3.0 秒。"]
+        )
+
     def test_nobody_answers_before_the_first_review_is_complete(self):
         with self.assertRaises(ValueError):
             read_review(self.session)

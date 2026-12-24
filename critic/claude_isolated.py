@@ -112,7 +112,7 @@ class Stream:
         self.cwd, self.requested = cwd, requested
         self.init, self.session = init, init and init.get("session_id")
         self.result = self.rate_limit = self.message = self.model = None
-        self.texts = []
+        self.texts, self.retries = [], 0
 
     def feed(self, event):
         require(isinstance(event, dict), "Invalid Claude Code event")
@@ -157,6 +157,9 @@ class Stream:
                     self.texts.append(block["text"])
         elif kind == "system" and subtype == "thinking_tokens":
             pass
+        elif kind == "system" and subtype == "api_retry":
+            # The network failed for a moment. The same request goes out again to the same model.
+            self.retries += 1
         elif kind == "system" and subtype == "model_refusal_fallback":
             # Never go on with a model nobody chose. The Director may choose it for the next try.
             raise RuntimeError(
@@ -230,6 +233,7 @@ class Stream:
             "usage": self.result.get("usage"),
             "cost_usd": self.result.get("total_cost_usd"),
             "rate_limit": self.rate_limit,
+            "retries": self.retries,
             "fenced": bool(fenced),
         }
         return (fenced.group(1) if fenced else raw), details
