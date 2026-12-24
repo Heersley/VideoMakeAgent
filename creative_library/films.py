@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
+from creative_library import meaning
 from tools.locate import HOMES, PROJECT, digest, find, record
 
 ROOT = PROJECT / ".local/creative"
@@ -72,15 +73,16 @@ def _run(tool, *args):
 
 
 def _drawn(path):
-    """The sentences that a render put on the screen. Of a running number only the first value counts."""
+    """The sentences that a render put on the screen. Of a running number only the first value counts, of a sentence being typed only the whole."""
     try:
-        cues = json.loads(path.with_name("drawn.json").read_bytes())["cues"]
+        cues = sorted(json.loads(path.with_name("drawn.json").read_bytes())["cues"], key=lambda c: c["start"])
     except (OSError, ValueError, KeyError):
         return
     seen = set()
-    for cue in cues:
+    for cue, after in zip(cues, [*cues[1:], {"text": ""}]):
         words = re.sub(r"[\d.,+\-−%\s]+", "", cue["text"])
-        if len(words) >= 3 and words not in seen:
+        typing = after["text"] != cue["text"] and after["text"].startswith(cue["text"])
+        if len(words) >= 3 and words not in seen and not typing:
             seen.add(words)
             yield cue["start"], cue["end"], " ".join(cue["text"].split())
 
@@ -143,18 +145,20 @@ def file(db, row):
     return path
 
 
-def search(db, words, *, external=False):
-    """Films and shots in which the words occur, those with most of them first."""
+def search(root, db, words, *, external=False):
+    """Films and shots in which the words occur, those with most of them first. Then shots that say something similar in other words."""
     words = [w.lower() for w in words if w.strip()]
     if not words:
-        return [], []
+        return [], [], []
     hits = lambda *columns: " + ".join(f"(instr(lower({' || '.join(columns)}), ?) > 0)" for _ in words)
-    only = "AND ours=0" if external else ""
-    found = db.execute(f"SELECT *, {hits('title', 'about', 'origin')} AS hits FROM films WHERE hits > 0 {only} ORDER BY hits DESC, id", words)
+    only = "WHERE ours=0" if external else ""
+    found = db.execute(f"SELECT *, {hits('title', 'about', 'origin')} AS hits FROM films {only} ORDER BY hits DESC, id", words)
     scenes = db.execute(
-        f"SELECT shots.*, title, ours, {hits('what')} AS hits FROM shots JOIN films ON id = film WHERE hits > 0 {only} "
-        "ORDER BY hits DESC, drawn, ours, film, start", words)
-    return found.fetchall(), scenes.fetchall()
+        f"SELECT shots.*, title, ours, {hits('what')} AS hits FROM shots JOIN films ON id = film {only} "
+        "ORDER BY hits DESC, drawn, ours, film, start", words).fetchall()
+    others = lambda drawn: [s for s in scenes if not s["hits"] and s["drawn"] == drawn]
+    near = [s for drawn, count in ((0, 10), (1, 5)) for s in meaning.nearest(root, " ".join(words), others(drawn), lambda s: s["what"], count)]
+    return [f for f in found if f["hits"]], [s for s in scenes if s["hits"]], near
 
 
 def sheet(path, start, stop, out, count=12, across=4, width=448):

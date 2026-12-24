@@ -25,7 +25,7 @@ python -m critic.dialogue "$batch/discussion" --review
 | `inspect_frame` | 看一个瞬间 |
 | `inspect_clip` | 看一段画面、听一段声音，或一起核对，见[下文](#playback) |
 | `find_screen_text` | 按关键词查画面上出现过的字和时间 |
-| `search_reference`、`open_reference` | 查外部参考片，打开一部看全片概览。细看仍用 `inspect_clip` |
+| `search_reference`、`open_reference` | 在外部参考片里查镜头，先按字面，再[按意思](../creative_library/README.md#按意思找)。打开一部看全片概览。细看仍用 `inspect_clip` |
 | `manage_context` | 保留、折叠或恢复看过的证据，见[下文](#context) |
 
 看本片最多 10 次，查参考片另有 10 次，互不占用，都没有最低次数。用完仍可写评语。

@@ -10,6 +10,8 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+from creative_library import meaning
+
 WISHES, STORY = "偏好.md", "经验.md"
 LEVELS = {"底线": "必须遵守。", "方向": "只说追求什么、放开什么，做法由 Director 定。", "建议": "可以不采纳，也不用解释。"}
 KINDS = {**dict.fromkeys(LEVELS, WISHES), "反馈": STORY, "经验": STORY, "推测": STORY}
@@ -40,9 +42,11 @@ def read(root):
 
 
 def search(root, words):
+    """Records in which the words occur, those with most of them first. Then records that say something similar in other words."""
     words = [w.lower() for w in words if w.strip()]
     scored = [(sum(w in f"{n['subject']} {n['kind']} {n['text']}".lower() for w in words), n) for n in read(root)]
-    return [n for hits, n in sorted(scored, key=lambda s: -s[0]) if hits]
+    near = meaning.nearest(root, " ".join(words), [n for hits, n in scored if not hits], lambda n: n["text"], 5)
+    return [n for hits, n in sorted(scored, key=lambda s: -s[0]) if hits], near
 
 
 def entry(number, kind, subject, date, text, source):

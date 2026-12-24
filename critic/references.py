@@ -49,14 +49,16 @@ def screening_tools(film, root=None, *, playback=None, image_limit=60):
         return media_tools(films, playback=playback, image_limit=image_limit)
 
     def search_reference(query: str) -> dict:
-        """在外部参考片里按词查镜头，多个词用空格分开，词中得多的排在前面。返回编号和起止秒数，画面要用 open_reference 或 inspect_clip 自己看。"""
+        """在外部参考片里查镜头，多个词用空格分开。shots 里有这些字，中得多的排在前面。similar 里字不一样，意思可能相近，越靠前越近。返回编号和起止秒数，画面要用 open_reference 或 inspect_clip 自己看。"""
         with library.library(root) as db:
-            found, shots = library.search(db, query.split(), external=True)
-        found, shots = [f for f in found if f"R{f['id']}" in films], [s for s in shots if f"R{s['film']}" in films]
+            found, shots, near = library.search(root, db, query.split(), external=True)
+        found, shots, near = [f for f in found if f"R{f['id']}" in films], *([s for s in some if f"R{s['film']}" in films] for some in (shots, near))
+        told = lambda s: {"film": f"R{s['film']}", "start": s["start"], "end": s["stop"], "what": s["what"]}
         return {
             "films": [f"R{f['id']} {f['title']}" for f in found[:10]],
-            "shots": [{"film": f"R{s['film']}", "start": s["start"], "end": s["stop"], "what": s["what"]} for s in shots[:20]],
+            "shots": [told(s) for s in shots[:20]],
             "total": len(shots),
+            "similar": [told(s) for s in near],
         }
 
     def open_reference(film: str) -> list:

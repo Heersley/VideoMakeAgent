@@ -365,7 +365,7 @@ class InferenceTest(unittest.TestCase):
         states, sent = self.states(), json.dumps(self.server.requests, ensure_ascii=False)
         self.assertIn("R1 参考片名：一句话，0:03", states[0]["history"][-1]["content"][-1])
         found = json.loads(states[1]["history"][-1]["content"][0])
-        self.assertEqual(found, {"films": [], "shots": [{"film": "R1", "start": 1.0, "end": 2.0, "what": "圆点移动"}], "total": 1})
+        self.assertEqual(found, {"films": [], "shots": [{"film": "R1", "start": 1.0, "end": 2.0, "what": "圆点移动"}], "total": 1, "similar": []})
         self.assertEqual([len(attachments(r["messages"][1]["content"])) for r in self.server.requests], [0, 0, 2, 3, 4])
         for hidden in ("OUR_", "HOST_", "private-name", "gone", "丢失的片"):
             self.assertNotIn(hidden, sent)

@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from creative_library import __main__ as cli
-from creative_library import films, notes
+from creative_library import films, meaning, notes
 from tools import locate
 from tools.history import keep
 from tools.text_review import sha256
@@ -36,6 +36,7 @@ class LibraryTest(unittest.TestCase):
         self.own = movie(self.project / "Film/12.23/片名_V1/own.mp4", 4, "smptebars")
         cues = [{"kind": "label", "text": f"速度 {n}.5 米/秒", "start": n / 4, "end": n / 4 + 0.2} for n in range(8)]
         cues.append({"kind": "subtitle", "text": "每填一个字，整盘都重新算过", "start": 2, "end": 3.5})
+        cues += [{"kind": "label", "text": "低头思故乡"[:n], "start": 3 + n / 10, "end": 3.1 + n / 10} for n in (4, 5, 3)]  # typed letter by letter
         self.own.with_name("drawn.json").write_text(json.dumps({"video_sha256": sha256(self.own), "cues": cues}), encoding="utf-8")
 
     def do(self, *args):
@@ -54,7 +55,9 @@ class LibraryTest(unittest.TestCase):
         found = self.do("search", "落珠", "重新算过")
         self.assertIn("1　运气的形状　0:01–0:02.5　高尔顿板，落珠", found)
         self.assertIn("2　片名　0:02–0:03.5　每填一个字，整盘都重新算过", found)
-        self.assertIn("没有找到", self.do("search", "不存在的东西"))
+        nothing = self.do("search", "不存在的东西")
+        self.assertIn("没有找到", nothing)
+        self.assertIn("只按字面找了，因为还没有放入模型", nothing)
         opened = self.do("open", 1)
         self.assertLess(opened.index("画面："), opened.index("镜头\n"))  # the picture comes before the words
         self.assertTrue((self.root / "封面/1.jpg").is_file())
@@ -66,6 +69,39 @@ class LibraryTest(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "ends at 0:06"):
             self.do("view", 1, "0:05-0:09")
 
+    def test_other_words_with_a_similar_meaning_are_found_too(self):
+        self.fill()
+        self.do("describe", 1, "4-5 白鹭飞过湖面", "5-6 湖面，倒影变淡")
+        self.do("note", "经验", "倒影要切成横条，水才像水。", "--source", "Director", "--film", "片名")
+        given = []
+
+        def model(folder):  # three things a text can be about, where the real model has 512 numbers
+            def vectors(texts):
+                import numpy as np
+                given.extend(texts)
+                rows = np.array([[0.1 + sum(c in t for c in group) for group in ("江湖水影", "骰珠", "填算")] for t in texts], np.float32)
+                return rows / np.linalg.norm(rows, axis=1, keepdims=True)
+            return vectors
+
+        (self.root / meaning.FOLDER).mkdir()
+        with patch.object(meaning, "missing", return_value=None), patch.object(meaning, "_model", model):
+            found = self.do("search", "江面").split("意思相近的")
+            self.assertEqual(found[0], "")  # nobody wrote 江面
+            self.assertRegex(found[1], r"^镜头.*\n  1　运气的形状　0:0[45]–0:0[56]　.*湖面.*\n  1　运气的形状　0:0[45]–0:0[56]　.*湖面")
+            self.assertIn("倒影要切成横条", found[3])
+            self.assertGreater(len(given), 6)
+            given.clear()
+            again = self.do("search", "湖面")
+            self.assertEqual(set(given), {"湖面"})  # everything else has its vector already
+            self.assertEqual(again.count("湖面"), 2)  # found by word, so not repeated among the similar ones
+            self.do("describe", 1, "0-1 水滴")
+            given.clear()
+            self.do("search", "江面")
+            self.assertEqual(set(given), {"江面", "水滴"})
+            with films.library(self.root) as db:
+                everything, theirs = (films.search(self.root, db, ["江面"], external=only)[2] for only in (False, True))
+            self.assertEqual(({s["film"] for s in everything}, {s["film"] for s in theirs}), ({1, 2}, {1}))
+
     def test_what_is_said_about_a_film_can_be_corrected(self):
         self.fill()
         self.do("describe", 1, "0:01-0:02.5 落珠", "3-4")
@@ -76,7 +112,7 @@ class LibraryTest(unittest.TestCase):
         with films.library(self.root) as db:
             self.assertEqual([s["what"] for s in films.shots(db, 1)], ["落珠"])
             self.assertEqual([(f["id"], f["title"], f["ours"]) for f in films.films(db)], [(1, "运气", 1), (2, "片名", 1)])
-            self.assertEqual([s["what"] for s in films.shots(db, 2, drawn=True)], ["速度 0.5 米/秒", "每填一个字，整盘都重新算过"])
+            self.assertEqual([s["what"] for s in films.shots(db, 2, drawn=True)], ["速度 0.5 米/秒", "每填一个字，整盘都重新算过", "低头思故乡"])
             for wrong in ("4-3 x", "1:2:3:4-5 x", "0:07-0:08 x"):
                 with self.subTest(wrong), self.assertRaises(ValueError):
                     films.describe(db, 1, [wrong])
@@ -134,6 +170,23 @@ class LibraryTest(unittest.TestCase):
         git = lambda *a: subprocess.run(["git", "-C", str(self.root.parent), *a], capture_output=True, encoding="utf-8").stdout
         self.assertEqual(git("remote"), "")
         self.assertEqual(sorted(git("ls-files", "-z").split("\0")), ["", "creative/a.md", *(f"creative/b{i}.md" for i in range(6)), "creative/总片.md", "creative/片库.sqlite"])
+
+
+class MeaningTest(unittest.TestCase):
+    def test_a_text_is_cut_the_way_the_model_learnt_it(self):
+        known = {p: i for i, p in enumerate(("[CLS]", "[SEP]", "[UNK]", "江", "面", "，", "v", "##4", "20", "##2", "##6"))}
+        cut = lambda text: [list(known)[i] for i in meaning.pieces(text, known)]
+        self.assertEqual(cut("江面 V4，2026"), ["[CLS]", "江", "面", "v", "##4", "，", "20", "##2", "##6", "[SEP]"])
+        self.assertEqual(cut("vx江"), ["[CLS]", "[UNK]", "江", "[SEP]"])
+        self.assertEqual(len(cut("江" * 900)), meaning.LONGEST)
+
+    @unittest.skipIf(meaning.missing(films.ROOT), "the model is not on this computer")
+    def test_the_real_model_knows_that_a_river_is_like_a_lake(self):
+        texts = ["骰子特写，在空中翻滚落下", "白鹭飞过湖面，大楼的倒影", "三条公理逐条写出", "V4 的 O(n) 不变"]
+        with tempfile.TemporaryDirectory() as root:
+            shutil.copytree(films.ROOT / meaning.FOLDER, Path(root) / meaning.FOLDER, ignore=shutil.ignore_patterns("*.sqlite*"))
+            self.assertEqual(meaning.nearest(root, "江面", texts, str)[0], texts[1])
+            self.assertEqual(meaning.nearest(root, "赌博用的东西", texts, str, 1), texts[:1])
 
 
 if __name__ == "__main__":

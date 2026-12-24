@@ -1,6 +1,6 @@
 """The Director's library: films to learn from, the user's wishes, and what earlier work taught.
 
-    python -m creative_library search 水面 倒影          # films, shots, words on the screen, wishes and experience
+    python -m creative_library search 水面 倒影          # films, shots, words on the screen, wishes and experience, by word and by meaning
     python -m creative_library open 3                    # one film: a picture of all of it, and what can be seen when
     python -m creative_library view 3 1:41-1:52 --clip   # any span of it, as a picture and as a moving clip with sound
     python -m creative_library add FILE --title 片名 --about 一句话 --origin "作者，链接，授权"
@@ -15,7 +15,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from creative_library import films, notes, page
+from creative_library import films, meaning, notes, page
 from tools.history import keep
 from tools.locate import PROJECT, record
 
@@ -46,15 +46,21 @@ def picture(root, db, film):
 
 
 def search(root, db, args):
-    found, shots = films.search(db, args.words)
+    found, shots, near = films.search(root, db, args.words)
+    texts, akin = notes.search(root, args.words)
     when = lambda s: f"{s['film']}　{s['title']}　{films.clock(s['start'])}–{films.clock(s['stop'])}　{s['what']}"
     listed("影片", [page.line(f)[2:].replace("**", "") for f in found])
     listed("镜头", [when(s) for s in shots if not s["drawn"]])
     listed("画面上的字", [when(s) for s in shots if s["drawn"]])
-    texts = notes.search(root, args.words)
-    listed("偏好和经验（全文在 偏好.md、经验.md，按编号找）", [f"{n['number']}　{n['kind']}　{n['subject']}　{shorten(n['text'], args.words)}" for n in texts])
-    if not (found or shots or texts):
+    record = lambda n: f"{n['number']}　{n['kind']}　{n['subject']}　{shorten(n['text'], args.words)}"
+    listed("偏好和经验（全文在 偏好.md、经验.md，按编号找）", [record(n) for n in texts])
+    listed("意思相近的镜头（没有这些字，越靠前越近，合不合适要自己看）", [when(s) for s in near if not s["drawn"]])
+    listed("画面上意思相近的字", [when(s) for s in near if s["drawn"]])
+    listed("意思相近的偏好和经验", [record(n) for n in akin])
+    if not (found or shots or texts or near or akin):
         print("没有找到。换个说法，或先看 总片.md 里有哪些片子。")
+    if why := meaning.missing(root):
+        print(f"只按字面找了，因为{why}。想按意思找，见 creative_library/README.md。")
 
 
 def show(root, db, args):

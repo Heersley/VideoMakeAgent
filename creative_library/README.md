@@ -13,15 +13,16 @@ Director 的片库和记忆，收着可以学习的影片、用户的偏好，�
 | `经验.md` | 按片子记。**反馈**是用户对那一部说的话，只算那一部。**经验**是发生过的事和结果。**推测**还没有验证 |
 | `片库.sqlite` | 每部影片的位置、出处、哪一段有什么，以及画面上出现过的字 |
 | `创作库.html` | 给人看的一页，用浏览器打开，自动更新 |
+| `语义检索/` | [按意思找](#按意思找)用的小模型和算好的向量，向量随时可以重算 |
 
 开工先读 `偏好.md` 和 `总片.md`，其余用到再查。
 
 ## 六个命令
 
-只需要 Python 3.12 和 FFmpeg，在仓库根目录运行。
+只需要 Python 3.12 和 FFmpeg，在仓库根目录运行。想让 `search` 也按意思找，要先[装一次小模型](#按意思找)。
 
 ```powershell
-python -m creative_library search 水面 倒影           # 影片、镜头、画面上的字、偏好和经验一起查
+python -m creative_library search 水面 倒影           # 影片、镜头、画面上的字、偏好和经验一起查，先按字面，再按意思
 python -m creative_library open 3                     # 打开一部：全片画面，以及哪一段有什么
 python -m creative_library view 3 1:41-1:52 --clip    # 看任意一段，--clip 另给带声音的片段
 python -m creative_library add 影片 --title 片名 --about "一句话" --origin "作者，链接，授权"
@@ -34,6 +35,25 @@ python -m creative_library note 底线 "数字 0 中间不能有点。" --source
 - `add` 我们的片子时，渲染记下的画面文字会一并收进来。
 - `note` 的类别是底线、方向、建议、反馈、经验、推测，后三类用 `--film` 写明哪一部。单次评价记成反馈，不升级成偏好。
 - 要改、要删、要换类别，直接编辑 `偏好.md` 或 `经验.md`，编号不变。
+
+## 按意思找
+
+`search` 先列出真有这些字的，再列出字不一样、意思相近的。搜“江面”，会找到“白鹭飞过湖面”。相近的不一定对，合不合适由 Director 看画面决定。说得具体，找得更准。
+
+1. 一个 24 MB 的小模型把每条镜头说明、画面上的字、偏好和经验各变成一个向量，也就是 512 个数字。它学过大量成对的句子，意思相近的，向量的方向也相近。
+2. 搜索词也变成向量，和每一条比方向，夹角最小的排在最前。
+3. 每条只算一次，存在 `语义检索/向量.sqlite`，新加的在下次搜索时补算。几千条逐条比只要几毫秒，不需要向量数据库。
+
+全部在本机算，不联网。没有装也能用，只按字面找。安装只做一次：
+
+```powershell
+pip install onnxruntime numpy
+$to = ".local/creative/语义检索"; New-Item -ItemType Directory -Force $to
+curl.exe -L -o "$to/model.onnx" https://huggingface.co/Xenova/bge-small-zh-v1.5/resolve/main/onnx/model_quantized.onnx
+curl.exe -L -o "$to/vocab.txt" https://huggingface.co/Xenova/bge-small-zh-v1.5/resolve/main/vocab.txt
+```
+
+模型是智源研究院的 [bge-small-zh-v1.5](https://huggingface.co/BAAI/bge-small-zh-v1.5)，MIT 授权，这里用的是别人转换并压缩过的版本。
 
 ## 写偏好和经验要用户同意
 
