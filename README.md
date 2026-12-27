@@ -24,9 +24,9 @@
 
 ## 从本地测试开始
 
-Director 可用 [Creative Library](creative_library/README.md) 在本地收存影片和镜头说明，按字面或[按意思](creative_library/README.md#按意思找)检索，观看任意一段。用户的偏好和做片子的经验是可以直接编辑的文本。新安装是空的，用 `add` 加入第一部影片。
+Director 可用 [Creative Library](creative_library/README.md) 在本地收存影片和镜头说明，按字面或[按意思](creative_library/README.md#按意思找)检索，观看任意一段。查库、看片和听声音是[三个 MCP 工具](creative_library/README.md#director-的三个工具)，Claude Code 和 Codex 共用一个服务，画面直接出现在对话里。它们要先装 [uv](https://docs.astral.sh/uv/)。用户的偏好和做片子的经验是可以直接编辑的文本。新安装是空的，用 `add` 加入第一部影片。
 
-以下示例在仓库根目录用 Python 3.12 和 PowerShell 运行。测试自行生成合成样片，使用模拟模型，无需提供作品或模型密钥。
+以下示例在仓库根目录用 Python 3.12 和 PowerShell 运行。测试自行生成合成样片，使用模拟模型，无需提供作品或模型密钥。装了 uv 时，MCP 工具那组测试第一次会下载它们的依赖，没装就跳过。
 
 ```powershell
 python -m venv .local/critic-env

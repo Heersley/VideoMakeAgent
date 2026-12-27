@@ -3,16 +3,19 @@
 import contextlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
 from creative_library import __main__ as cli
-from creative_library import films, meaning, notes
+from creative_library import films, look, meaning, notes, page
 from tools import locate
 from tools.history import keep
 from tools.text_review import sha256
@@ -20,9 +23,24 @@ from tools.text_review import sha256
 
 def movie(path, seconds, source="testsrc2"):
     path.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"{source}=size=320x180:rate=10", "-f", "lavfi", "-i", "sine=440",
+    subprocess.run([locate.media_tool("ffmpeg"), "-v", "error", "-f", "lavfi", "-i", f"{source}=size=320x180:rate=10", "-f", "lavfi", "-i", "sine=440",
                     "-t", str(seconds), "-pix_fmt", "yuv420p", str(path)], check=True)
     return path
+
+
+class MediaToolsTest(unittest.TestCase):
+    def test_windows_skips_an_incomplete_ffmpeg_and_keeps_the_pair_together(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old, full = Path(tmp) / "old", Path(tmp) / "full"
+            for folder in (old, full):
+                folder.mkdir()
+                for name in ("ffmpeg.exe", "ffprobe.exe"):
+                    (folder / name).touch()
+            with patch("os.get_exec_path", return_value=[str(old), str(full)]), patch("subprocess.run") as run:
+                run.side_effect = [subprocess.CompletedProcess([], 0, b"scale"), subprocess.CompletedProcess([], 0, b"tile drawtext")]
+                self.assertEqual(locate._windows_ffmpeg.__wrapped__(), full)
+            with patch.dict(os.environ, FFMPEG_BIN=str(old)):
+                self.assertEqual(locate.media_tool("ffprobe"), str(old / "ffprobe"))
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("git"), "requires FFmpeg and Git")
@@ -30,7 +48,7 @@ class LibraryTest(unittest.TestCase):
     def setUp(self):
         self.project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.root = self.project / ".local/creative"
-        for module in (locate, films, cli):
+        for module in (locate, films, look):
             self.enterContext(patch.object(module, "PROJECT", self.project))
         self.outside = movie(self.root / "media/ball/ball.mp4", 6)
         self.own = movie(self.project / "Film/12.23/片名_V1/own.mp4", 4, "smptebars")
@@ -53,7 +71,7 @@ class LibraryTest(unittest.TestCase):
     def test_find_open_and_look(self):
         self.fill()
         found = self.do("search", "落珠", "重新算过")
-        self.assertIn("1　运气的形状　0:01–0:02.5　高尔顿板，落珠", found)
+        self.assertIn("1　运气的形状　0:01–0:02.5　开场：高尔顿板，落珠", found)
         self.assertIn("2　片名　0:02–0:03.5　每填一个字，整盘都重新算过", found)
         nothing = self.do("search", "不存在的东西")
         self.assertIn("没有找到", nothing)
@@ -97,10 +115,38 @@ class LibraryTest(unittest.TestCase):
             self.do("describe", 1, "0-1 水滴")
             given.clear()
             self.do("search", "江面")
-            self.assertEqual(set(given), {"江面", "水滴"})
+            self.assertEqual(set(given), {"江面", "开场：水滴", "高尔顿板，落珠"})  # what used to open the film no longer does
             with films.library(self.root) as db:
                 everything, theirs = (films.search(self.root, db, ["江面"], external=only)[2] for only in (False, True))
             self.assertEqual(({s["film"] for s in everything}, {s["film"] for s in theirs}), ({1, 2}, {1}))
+            self.assertIn("第一次出现的做法：水面倒影。", self.do("describe", 1, "4-5 白鹭飞过湖面〔水面倒影〕", "5-6 湖面，倒影变淡〔水面倒影〕"))
+            self.assertEqual(self.do("search", "江面").count("〔水面倒影〕2 处，1 部片"), 1)
+            self.assertEqual(self.do("search", "江面", "--film", 1).count("〔水面倒影〕"), 2)
+
+    def test_looking_never_starts_an_empty_library(self):
+        for args in (("search", "落珠"), ("open", 1), ("view", 1, "0-1"), ("describe", 1, "0-1 落珠")):
+            with self.subTest(args), self.assertRaisesRegex(SystemExit, "There is no library"):
+                self.do(*args)
+        self.assertFalse((self.root / films.NAME).exists())
+        self.do("note", "底线", "2K 60 fps", "--source", "用户")
+        self.assertIn("2K 60 fps", self.do("search", "2K"))
+
+    def test_ten_looks_at_once_do_not_start_forty_ffmpegs(self):
+        running, most, lock = 0, 0, threading.Lock()
+
+        def slow(*args, **options):
+            nonlocal running, most
+            with lock:
+                running += 1
+                most = max(most, running)
+            time.sleep(0.01)
+            with lock:
+                running -= 1
+            return subprocess.CompletedProcess(args, 0, b"", b"")
+
+        with patch.object(subprocess, "run", slow), ThreadPoolExecutor(10) as looks:
+            list(looks.map(lambda n: films.sheet("film.mp4", 0, 12, self.root / f"{n}.jpg"), range(10)))
+        self.assertEqual(most, 4)
 
     def test_what_is_said_about_a_film_can_be_corrected(self):
         self.fill()
@@ -133,6 +179,18 @@ class LibraryTest(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "ours belong in Film/"):
             self.do("add", movie(Path(self.enterContext(tempfile.TemporaryDirectory())) / "x.mp4", 1), "--title", "a", "--about", "b", "--origin", "c")
 
+    def test_an_observation_and_a_counterexample_use_the_existing_note_command(self):
+        self.do("note", "经验", "观众能否看清", "--source", "试映", "--film", "甲", "--condition", "小屏",
+                "--design", "镜头推近", "--reason", "字更大", "--outcome", "认出了号码")
+        self.do("note", "反馈", "看不出在哪", "--source", "用户原话", "--film", "乙", "--counter-to", "1")
+        for part in ("反例 #2", "小屏", "镜头推近", "原因推测", "认出了号码"):
+            self.assertIn(part, self.do("search", "#1"))
+        self.assertIn("反例 #1", self.do("search", "#2"))
+        self.assertFalse((self.root / notes.WISHES).exists())
+        html = (self.root / page.PAGE).read_text(encoding="utf-8")
+        for i in (1, 2):
+            self.assertIn(f"href='#note-{i}'", html)
+
     def test_notes_keep_their_numbers_and_edits_by_hand(self):
         self.fill()
         self.do("note", "底线", "数字 0 中间不能有点。", "--source", "用户原话")
@@ -152,8 +210,13 @@ class LibraryTest(unittest.TestCase):
 
     def test_the_list_and_the_page_repeat_what_is_stored(self):
         self.fill()
+        self.assertNotIn("用过的做法", (self.root / "总片.md").read_text(encoding="utf-8"))
+        self.do("describe", 1, "0-1 掷骰子〔让观众猜〕", "4-5 弹珠堆成曲线〔随机累积成形〕", "5-6 再掷一次〔让观众猜〕")
+        self.assertNotIn("第一次出现", self.do("describe", 2, "0-1 彩条〔让观众猜〕"))
         self.do("note", "方向", "<b>面向观众</b>", "--source", "用户原话")
         listing = (self.root / "总片.md").read_text(encoding="utf-8")
+        for text in (listing, (self.root / "创作库.html").read_text(encoding="utf-8")):
+            self.assertIn("让观众猜 2 部、随机累积成形", text)
         self.assertLess(listing.index("- 2　**片名**　自己的片子　0:04"), listing.index("- 1　**运气的形状**　从骰子讲到概率分布　0:06"))
         self.assertIn("&lt;b&gt;面向观众&lt;/b&gt;", (self.root / "创作库.html").read_text(encoding="utf-8"))
 
@@ -167,9 +230,147 @@ class LibraryTest(unittest.TestCase):
             (self.root / f"b{i}.md").write_text(str(i), encoding="utf-8")
         with ThreadPoolExecutor(6) as pool:
             self.assertEqual(list(pool.map(lambda i: keep(f"b{i}", self.root / f"b{i}.md", home=self.root.parent), range(6))), [True] * 6)
+        run, dropped = subprocess.run, []
+
+        def interrupted(args, **options):  # another commit forgets what was just added, as it happens when two are made at once
+            done = run(args, **options)
+            if "add" in args and not dropped:
+                dropped.append(run([*args[: args.index("add")], "rm", "-q", "--cached", args[-1]], **options).returncode)
+            return done
+
+        (self.root / "c.md").write_text("二", encoding="utf-8")
+        with patch.object(subprocess, "run", interrupted):
+            self.assertTrue(keep("c", self.root / "c.md", home=self.root.parent))
+        self.assertEqual(dropped, [0])
         git = lambda *a: subprocess.run(["git", "-C", str(self.root.parent), *a], capture_output=True, encoding="utf-8").stdout
         self.assertEqual(git("remote"), "")
-        self.assertEqual(sorted(git("ls-files", "-z").split("\0")), ["", "creative/a.md", *(f"creative/b{i}.md" for i in range(6)), "creative/总片.md", "creative/片库.sqlite"])
+        self.assertEqual(sorted(git("ls-files", "-z").split("\0")), ["", "creative/a.md", *(f"creative/b{i}.md" for i in range(6)), "creative/c.md", "creative/总片.md", "creative/片库.sqlite"])
+
+
+class DirectorSearchTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "creative"
+
+    def test_rules_only_show_explicit_constraints_and_scope_without_opening_history(self):
+        def rules():
+            with contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO(), encoding="utf-8")) as out:
+                cli.main(["--root", str(self.root), "rules"])
+                out.seek(0)
+                return out.read()
+
+        self.assertEqual(rules(), "")
+        self.assertFalse(self.root.exists())
+        notes.write(self.root, "底线", "第一行\n第二行", "私人出处")
+        self.assertEqual(rules(), "#1 · 所有作品\n第一行\n第二行\n")
+        notes.write(self.root, "建议", "参考过去的设计", "用户")
+        notes.write(self.root, "方向", "全景", "用户")
+        notes.write(self.root, "底线", "局部约束", "用户", "片甲")
+        (self.root / notes.STORY).write_bytes(b"\xff")
+        with patch.object(films, "library", side_effect=AssertionError), patch.object(meaning, "nearest", side_effect=AssertionError):
+            *hard, others = rules().splitlines()
+        self.assertEqual(hard, ["#1 · 所有作品", "第一行", "第二行", "#4 · 片甲", "局部约束"])
+        self.assertRegex(others, "方向与建议 2 条.*" + notes.WISHES)  # it learns that there are more, and decides itself whether to read them
+        self.assertFalse((self.root / films.NAME).exists())
+
+    def test_conditions_sources_and_contrasts_survive_in_both_directions(self):
+        notes.write(self.root, "底线", "通用约束", "用户")
+        notes.write(self.root, "经验", "潮汐的节奏", "导演记录", "片甲", condition="缓慢移动",
+                    design="具体镜头脚本", reason="推断原因", outcome="观众认出时间变化")
+        notes.write(self.root, "评语", "观众可能分心", "独立审片", "片乙", counter_to=2)
+        with films.library(self.root, new=True) as db:
+            full = look.search(self.root, db, ["#2"])
+            for word in ("缓慢移动", "具体镜头脚本", "原因推测", "观众认出", "导演记录", "反例 #3"):
+                self.assertIn(word, full)
+            self.assertIn("反例 #2", look.search(self.root, db, ["#3"]))
+            both = look.search(self.root, db, ["#3", "#1", "#99"])
+            self.assertIn("通用约束", both)
+            self.assertIn("观众可能分心", both)
+            self.assertEqual(look.search(self.root, db, ["#99"]), "此范围内没有这条记录。")
+            self.assertIn("观众可能分心", look.search(self.root, db, ["潮汐"]))
+
+    def test_no_promoting_film_evidence_or_linking_unknown_records(self):
+        notes.write(self.root, "方向", "受众优先", "用户")
+        for target in (1, 999):
+            with self.assertRaises(ValueError):
+                notes.write(self.root, "经验", "片头", "现场", "片甲", counter_to=target)
+        with self.assertRaises(ValueError):
+            notes.write(self.root, "方向", "例子", "现场", design="任意")
+        self.assertEqual(len(notes.read(self.root)), 1)
+
+    def test_every_device_gets_one_line_and_its_name_finds_all_of_it(self):
+        with films.library(self.root, new=True) as db:
+            for film in (1, 2, 3):
+                db.execute("INSERT INTO films VALUES(?,?,'介绍','作者',1,?,?,90)", (film, f"片{film}", str(film), str(film)))
+            films.describe(db, 1, ["0-1 退潮〔首尾呼应〕", "1-2 退潮特写〔推近细节〕", "2-3 退潮，没有写做法"])
+            films.describe(db, 2, ["0-1 又一次退潮〔首尾呼应〕", "1-2 退潮的声音 〔 首尾呼应 〕"])
+            films.describe(db, 3, ["0-1 灯塔〔首尾呼应〕"])
+            text = look.search(self.root, db, ["退潮"])
+            self.assertIn("  1　片1　0:00–0:01　开场：退潮〔首尾呼应〕4 处，3 部片\n", text + "\n")
+            self.assertEqual(text.count("首尾呼应"), 1)
+            self.assertIn("退潮特写〔推近细节〕\n", text + "\n")  # used once, so there is nothing to count
+            self.assertIn("没有写做法", text)
+            self.assertEqual(look.search(self.root, db, ["首尾呼应"]).count("4 处，3 部片"), 4)
+            self.assertEqual(look.search(self.root, db, ["首尾"]).count("4 处，3 部片"), 1)  # a part of the name asks for nothing in particular
+            self.assertEqual(look.search(self.root, db, ["退潮"], film=2).count("首尾呼应"), 2)  # whoever studies one film sees all of it
+
+    def test_a_library_that_was_started_earlier_takes_names_too(self):
+        with films.library(self.root, new=True) as db:
+            db.execute("INSERT INTO films VALUES(1,'片','介绍','作者',1,'1','1',90)")
+            db.execute("ALTER TABLE shots DROP COLUMN device")  # as it was before there were names
+            db.execute("INSERT INTO shots VALUES(1,0,1,'退潮',0)")
+        with films.library(self.root) as db:
+            self.assertEqual([tuple(s) for s in films.shots(db, 1)], [(1, 0, 1, "退潮", 0, "")])
+            films.describe(db, 1, ["1-2 涨潮〔重复累积〕"])
+            self.assertEqual(films.devices(db), {"重复累积": (1, 1)})
+
+    def test_how_films_begin_and_end_is_found_though_nobody_wrote_it_down(self):
+        with films.library(self.root, new=True) as db:
+            for film in (1, 2):
+                db.execute("INSERT INTO films VALUES(?,?,'介绍','作者',?,?,?,90)", (film, f"片{film}", film == 1, str(film), str(film)))
+                db.execute("INSERT INTO shots VALUES(?,0,1,'画面上的字',1,'')", (film,))
+            films.describe(db, 1, ["0-5 日出", "5-80 赶路", "80-90 日落"])
+            films.describe(db, 2, ["3-90 雨"])
+            scenes = lambda *words, **scope: [s["what"] for s in films.search(self.root, db, words, **scope)[1]]
+            self.assertEqual(sorted(scenes("开场")), ["开场：日出", "开场：雨"])
+            self.assertEqual(scenes("结尾"), ["结尾：日落"])
+            self.assertEqual(scenes("开场", external=True), ["开场：雨"])
+            self.assertEqual(scenes("赶路"), ["赶路"])
+            self.assertEqual([s["what"] for s in films.shots(db, 1)], ["日出", "赶路", "日落"])  # the description itself stays as it was written
+
+    def test_no_film_goes_on_and_on_while_others_have_something_to_show(self):
+        with films.library(self.root, new=True) as db:
+            for film in (1, 2):
+                db.execute("INSERT INTO films VALUES(?,?,'介绍','作者',1,?,?,90)", (film, f"片{film}", str(film), str(film)))
+            films.describe(db, 1, [f"{n}-{n + 1} 夜里退潮" for n in range(5)])
+            films.describe(db, 2, ["0-1 退潮"])
+            text = look.search(self.root, db, ["夜里", "退潮"])  # by the words alone, film 2 would come last
+            self.assertEqual([line.split("　")[1] for line in text.splitlines() if line.startswith("  ")], ["片1"] * 3 + ["片2"] + ["片1"] * 2)
+
+    def test_notes_that_use_a_shorter_name_belong_to_the_film(self):
+        notes.write(self.root, "经验", "倒影要切成横条", "Director", "湖边")
+        notes.write(self.root, "反馈", "倒影太亮", "用户", "示例")
+        with films.library(self.root, new=True) as db:
+            for i, title in enumerate(("夏天的湖边", "示例", "示例 V1"), 1):
+                db.execute("INSERT INTO films VALUES(?,?,'介绍','作者',1,?,?,9)", (i, title, title, title))
+            for film, (mine, other) in {1: (1, 2), 2: (2, 1), 3: (2, 1)}.items():
+                with self.subTest(film):
+                    found = look.search(self.root, db, ["倒影"], film=film)
+                    self.assertIn(f"  {mine}　", found)
+                    self.assertNotIn(f"  {other}　", found)
+                    self.assertIn("出处：", look.search(self.root, db, [f"#{mine}"], film=film))
+
+    def test_film_filter_preserves_focus_and_external_scope(self):
+        with films.library(self.root, new=True) as db:
+            for i, title in enumerate(("甲", "乙"), 1):
+                db.execute("INSERT INTO films VALUES(?,?,'介绍','作者',?,?,?,9)", (i, title, i == 1, title, title))
+                db.executemany("INSERT INTO shots VALUES(?,?,?,'潮汐',0,'')", [(i, j, j+1) for j in range(3)])
+            notes.write(self.root, "反馈", "潮汐太暗", "用户", "乙")
+            text = look.search(self.root, db, ["潮汐"])
+            self.assertEqual([line.split("　")[1] for line in text.splitlines()[1:4]], ["乙", "甲", "乙"])
+            self.assertNotIn("乙", look.search(self.root, db, ["潮汐"], film=1))
+            self.assertEqual(films.search(self.root, db, ["潮汐"], external=True, film_id=1), ([], [], []))
+            with self.assertRaises(ValueError):
+                look.search(self.root, db, ["潮汐"], film=4)
 
 
 class MeaningTest(unittest.TestCase):

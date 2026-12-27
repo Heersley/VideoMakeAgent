@@ -1,4 +1,4 @@
-"""Writes 总片.md, the list an agent reads first, and 创作库.html, the same collection to look at. Both only repeat what is stored."""
+"""Writes the optional film index 总片.md and the browsable 创作库.html from the same library."""
 
 from datetime import datetime
 from html import escape
@@ -9,6 +9,7 @@ from creative_library import films, notes
 
 LIST, PAGE, PICTURES = "总片.md", "创作库.html", "封面"
 SHELVES = (("我们的片子", 1), ("外部参考", 0))
+DEVICES = "镜头说明末尾〔〕里的名字，同一种做法用同一个。没写数的只在一部片里用过，搜名字能看到每一处。"
 STYLE = """
 :root { color-scheme: light dark; --ink: #1c1b19; --soft: #6d6962; --line: #dcd8cf; --page: #faf8f3; --card: #fff; }
 @media (prefers-color-scheme: dark) { :root { --ink: #ece8df; --soft: #a39d92; --line: #3a3733; --page: #191816; --card: #22201d; } }
@@ -37,18 +38,34 @@ def card(film):
 
 def note(n):
     where = f" · {n['subject']}" if n["kind"] in notes.LEVELS else f" · {n['kind']}"
-    return f"<div class='note'><span class='soft'>{n['number']}{escape(where)} · {n['date']}</span>\n{escape(n['text'])}</div>"
+    links = " ".join(f"<a href='#note-{i}'>反例 #{i}</a>" for i in n["contrasts"])
+    body = escape(n["text"])
+    for label in n["details"]:
+        body = body.replace(f"**{label}**", f"<b>{label}</b>")
+    if n["counter"] in n["contrasts"]:
+        body = body.replace(f"\n**反例** #{n['counter']}\n", "\n", 1)
+    return (f"<div class='note' id='note-{n['number']}'><span class='soft'>{n['number']}{escape(where)} · "
+            f"{n['date']}</span> {links}\n{body}</div>")
+
+
+def repertoire(db):
+    """Every device by name, those first that the most films use, with their number."""
+    used = sorted(films.devices(db).items(), key=lambda device: (-device[1][1], -device[1][0]))
+    return len(used), "、".join(f"{name} {among} 部" if among > 1 else name for name, (_, among) in used)
 
 
 def refresh(root, db):
     """Called after every change, so neither can fall behind."""
     root, everything, records = Path(root), films.films(db), notes.read(root)
     shelves = [(name, [f for f in everything if f["ours"] == ours]) for name, ours in SHELVES]
-    text = "# 总片\n\n自动生成，不要手改。打开一部看镜头和画面：`python -m creative_library open 编号`\n"
+    text = "# 总片\n\n自动生成，不要手改。看一部的镜头和画面用工具 `view_film`，或运行 `python -m creative_library open 编号`\n"
     text += "".join(f"\n## {name}\n\n" + ("\n".join(map(line, shelf)) or "还没有。") + "\n" for name, shelf in shelves)
+    count, devices = repertoire(db)
+    text += f"\n## 用过的做法\n\n{DEVICES}\n\n{devices}\n" if count else ""
     (root / LIST).write_text(text, encoding="utf-8", newline="\n")
     subjects = list(dict.fromkeys(n["subject"] for n in records if n["kind"] not in notes.LEVELS))
     body = "".join(f"<h2>{name}，{len(shelf)} 部</h2><div class='films'>{''.join(map(card, shelf))}</div>" for name, shelf in shelves if shelf)
+    body += f"<h2>用过的做法，{count} 种</h2><p class='soft'>{DEVICES}</p><p>{escape(devices)}</p>" if count else ""
     for level, meaning in notes.LEVELS.items():
         those = [n for n in records if n["kind"] == level]
         body += f"<h2>{level}</h2><p class='soft'>{meaning}</p>{''.join(map(note, those))}" if those else ""

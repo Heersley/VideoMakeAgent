@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "videomakeagent": {
+      "command": "uv",
+      "args": ["run", "--script", "tools/mcp_server.py"],
+      "alwaysLoad": true
+    }
+  }
+}

@@ -24,7 +24,14 @@ def keep(message, *paths, home=LOCAL):
         for args in (["init", "-q"], ["config", "user.name", "VideoMakeAgent"], ["config", "user.email", "local"],
                      ["config", "core.autocrlf", "false"], ["config", "core.quotepath", "false"], ["config", "status.showUntrackedFiles", "no"]):
             git(*args)
-    added = git("add", "-f", "--", *names)
-    if added.returncode:
-        raise RuntimeError(f"The local Git did not take {', '.join(names)}: {added.stderr.strip()[-300:]}")
-    return git("commit", "-q", "-m", message, "--", *names).returncode == 0  # False when nothing had changed
+    for _ in range(5):
+        done = git("add", "-f", "--", *names)
+        if done.returncode:
+            break
+        done = git("commit", "-q", "-m", message, "--", *names)
+        if done.returncode == 0:
+            return True
+        if not git("status", "--porcelain", "--ignored", "-uall", "--", *names).stdout:
+            return False  # nothing had changed
+        # Other commits were in the way, or one that began before this add wrote its own list of files over it. Once more.
+    raise RuntimeError(f"The local Git did not take {', '.join(names)}: {done.stderr.strip()[-300:]}")

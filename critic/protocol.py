@@ -2,6 +2,7 @@
 
 import json
 import math
+import re
 from uuid import uuid4
 
 from langchain_core.messages import AIMessage
@@ -61,7 +62,11 @@ def unique_fields(pairs):
 
 def decode(text):
     """The JSON objects of an answer, nearly always one. A Critic may ask for several looks in one breath, a line each."""
-    read, rest, answers = json.JSONDecoder(object_pairs_hook=unique_fields).raw_decode, text.strip(), []
+    # A long review is written in paragraphs, and now and then the line break between them comes unescaped.
+    # Some also think half a sentence aloud before they ask. That stays in the raw answer; reading starts at the first object.
+    first = re.search(r'\{\s*"', text)
+    text = text[first.start():] if first else text
+    read, rest, answers = json.JSONDecoder(object_pairs_hook=unique_fields, strict=False).raw_decode, text.strip(), []
     while rest or not answers:
         answer, end = read(rest)
         answers.append(answer)

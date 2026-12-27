@@ -85,7 +85,7 @@ def _kept(folder):
 
 
 def nearest(root, query, items, text, count=10):
-    """The items whose texts come nearest to the query in meaning, the nearest first. [] where it is not installed."""
+    """The items whose texts come nearest to the query in meaning, the nearest first; with None as the count, all of them. [] where it is not installed."""
     once = {}
     for item in items:
         once.setdefault(text(item), item)

@@ -1,6 +1,7 @@
 """The shelf of other people's films. It is the same for every review: the Critic may look or not, and nobody picks for it.
 
 Our own films, the user's words and the Director's notes are kept in the same library and never come here.
+Nor do the names that the Director gives to the devices in these films: neither shown, nor in what is found and in which order.
 """
 
 from pathlib import Path

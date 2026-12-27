@@ -4,6 +4,9 @@ A film that was moved, or sorted into another folder, is found by that hash. Not
 """
 
 import json
+import os
+import subprocess
+from functools import cache
 from pathlib import Path, PureWindowsPath
 
 from tools.text_review import sha256
@@ -11,6 +14,31 @@ from tools.text_review import sha256
 PROJECT = Path(__file__).resolve().parents[1]
 HOMES = ("Film", ".local/creative/media")  # the folders in which films live
 VIDEO = {".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi"}
+
+
+@cache
+def _windows_ffmpeg():
+    """A different application's old FFmpeg can come before the full installation on PATH."""
+    for entry in os.get_exec_path():
+        folder = Path(entry.strip('"'))
+        if not folder.is_absolute() or not all((folder / f"{name}.exe").is_file() for name in ("ffmpeg", "ffprobe")):
+            continue
+        try:
+            filters = subprocess.run([folder / "ffmpeg.exe", "-hide_banner", "-filters"], capture_output=True,
+                                     stdin=subprocess.DEVNULL, timeout=5, check=True).stdout.split()
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if b"tile" in filters and b"drawtext" in filters:
+            return folder
+    return None
+
+
+def media_tool(name):
+    if folder := os.getenv("FFMPEG_BIN"):
+        return str(Path(folder) / name)
+    if os.name == "nt" and (folder := _windows_ffmpeg()):
+        return str(folder / f"{name}.exe")
+    return name
 
 
 def record(path):

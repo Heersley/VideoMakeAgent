@@ -1,2 +1,13 @@
 # Requests for approval go to the user, not to another model: see rules/library.rules.
 approvals_reviewer = "user"
+
+# On Windows a local Python server can take more than one second to advertise its tools.
+# Allow up to five seconds for the initial catalog without making any server mandatory.
+mcp_optional_startup_grace_ms = 5000
+
+# The Director's tools: the same server and the same command as for Claude Code in .mcp.json.
+[mcp_servers.videomakeagent]
+command = "uv"
+args = ["run", "--script", "tools/mcp_server.py"]
+omit_tools_from = ["deferred"]  # the model sees them from the start and need not search for them, like alwaysLoad in .mcp.json
+startup_timeout_sec = 60  # the first start fetches the packages

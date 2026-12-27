@@ -17,7 +17,7 @@ HAS_CHAIN = importlib.util.find_spec("langchain") is not None
 if HAS_CHAIN:
     from PIL import ImageFont
 
-    from creative_library import films, notes
+    from creative_library import films, meaning, notes
     from critic import codex_isolated as cli
     from critic.dialogue import (
         INVITATION,
@@ -29,7 +29,7 @@ if HAS_CHAIN:
     )
     from critic.harness import run_agent
     from critic.inference import InferenceModel, settings
-    from critic.references import looked_at
+    from critic.references import looked_at, screening_tools, shelf
     from critic.screening import Film, media_tools
     from experiments.critic_005.run import render
     from experiments.critic_007.calibration import render as render_av
@@ -110,6 +110,19 @@ class InferenceTest(unittest.TestCase):
 
     def respond(self, **data):
         self.server.answers.append({"content": json.dumps(data)})
+
+    def test_a_review_written_in_paragraphs_is_read_even_when_its_line_breaks_are_not_escaped(self):
+        from critic.protocol import decode, parse_answer
+
+        answer, = decode('{"final":"总体判断：好。\n\n问题：节奏偏慢。\t其余见上。"}')
+        self.assertEqual(parse_answer(answer, []).content, "总体判断：好。\n\n问题：节奏偏慢。\t其余见上。")
+
+    def test_a_word_before_the_request_does_not_end_the_review(self):
+        from critic.protocol import decode
+
+        self.assertEqual(decode('Check the middle density.\n\n{"action":"x","args":{}}'), [{"action": "x", "args": {}}])
+        with self.assertRaises(ValueError):
+            decode("Only prose.")
 
     def test_chat_completions_carries_wav_and_ordered_images(self):
         v, d = render_av(self.root / "playback")
@@ -341,13 +354,13 @@ class InferenceTest(unittest.TestCase):
         ref, library = self.root / "private-name", self.root / "library"
         render(ref, True, ImageFont.load_default(size=32))
         (ref / "drawn.json").unlink()
-        with films.library(library) as db:
+        with films.library(library, new=True) as db:
             db.execute("INSERT INTO films VALUES (1, '参考片名', '一句话', 'HOST_ORIGIN', 0, ?, '1', 3)", (str(ref / "clip.mp4"),))
-            films.describe(db, 1, ["0:01-0:02 圆点移动"])
+            films.describe(db, 1, ["0:01-0:02 圆点移动〔HOST_DEVICE〕"])
             db.execute("INSERT INTO films VALUES (2, '丢失的片', 'x', 'x', 0, 'gone.mp4', '2', 3)")
-            db.execute("INSERT INTO shots VALUES (2, 0, 1, '圆点', 0)")
+            db.execute("INSERT INTO shots VALUES (2, 0, 1, '圆点', 0, '')")
             db.execute("INSERT INTO films VALUES (9, 'OUR_FILM', '圆点', 'x', 1, 'gone too.mp4', '9', 3)")
-            db.execute("INSERT INTO shots VALUES (9, 0, 1, 'OUR_SHOT 圆点', 0)")
+            db.execute("INSERT INTO shots VALUES (9, 0, 1, 'OUR_SHOT 圆点', 0, '')")
         notes.write(library, "反馈", "HOST_REVIEW 圆点", "HOST_EVIDENCE", "OUR_FILM")
         return library
 
@@ -365,7 +378,7 @@ class InferenceTest(unittest.TestCase):
         states, sent = self.states(), json.dumps(self.server.requests, ensure_ascii=False)
         self.assertIn("R1 参考片名：一句话，0:03", states[0]["history"][-1]["content"][-1])
         found = json.loads(states[1]["history"][-1]["content"][0])
-        self.assertEqual(found, {"films": [], "shots": [{"film": "R1", "start": 1.0, "end": 2.0, "what": "圆点移动"}], "total": 1, "similar": []})
+        self.assertEqual(found, {"films": [], "shots": [{"film": "R1", "start": 1.0, "end": 2.0, "what": "开场：圆点移动"}], "total": 1, "similar": []})
         self.assertEqual([len(attachments(r["messages"][1]["content"])) for r in self.server.requests], [0, 0, 2, 3, 4])
         for hidden in ("OUR_", "HOST_", "private-name", "gone", "丢失的片"):
             self.assertNotIn(hidden, sent)
@@ -373,6 +386,35 @@ class InferenceTest(unittest.TestCase):
         self.assertEqual([re.findall(r"\d+", s["reference_budget"]) for s in states], [["10"], ["9"], ["8"], ["7"], ["7"]])
         actions = json.loads((self.root / "trial/result.json").read_bytes())["actions"]
         self.assertEqual(looked_at(actions), {"seen": {"R1": ["全片概览", "1–2 秒"]}, "searched": ["圆点 没有的词"]})
+
+    def test_the_names_that_the_director_gives_change_nothing_on_the_shelf(self):
+        """What the Critic is told, what it finds and in which order: the same without names, with names and with quite other names."""
+        import numpy as np
+
+        def model(folder):  # what a text is about, in four numbers, so that any word added to it would move it
+            def vectors(texts):
+                rows = np.array([[0.1 + sum(c in t for c in group) for group in ("圆点", "猜问", "红蓝", "光线")] for t in texts], np.float32)
+                return rows / np.linalg.norm(rows, axis=1, keepdims=True)
+            return vectors
+
+        render(self.root / "ref", True, ImageFont.load_default(size=32))
+        seen = [a + b for a in ("圆形", "问题", "蓝色", "光") for b in ("移动", "变红", "出现", "连成线")]
+        answers = []
+        for names in ([""], ["让人猜", "红圆点", "光线", "问蓝点"], ["光线猜", "蓝", "圆点圆点"]):
+            library = self.root / f"library{len(answers)}"
+            (library / meaning.FOLDER).mkdir(parents=True)
+            with films.library(library, new=True) as db:
+                db.execute("INSERT INTO films VALUES (1, '参考片名', '一句话', 'x', 0, ?, '1', 3)", (str(self.root / "ref/clip.mp4"),))
+                films.describe(db, 1, [f"{i / 6:.2f}-{(i + 1) / 6:.2f} {what}〔{names[i % len(names)]}〕".replace("〔〕", "") for i, what in enumerate(seen)])
+            with patch.object(meaning, "missing", return_value=None), patch.object(meaning, "_model", model):
+                tools = {tool.__name__: tool for tool in screening_tools(Film(self.video, None), library)}
+                found = [tools["search_reference"](query) for query in ("猜", "圆点", "红", "光线", "让人猜 移动", "什么都没有")]
+                with films.library(library) as db:
+                    mine = [s["what"] for s in films.search(library, db, ["猜"])[1]]
+            self.assertEqual(bool(mine), len(names) > 1)  # to the Director the names do matter
+            answers.append([shelf(library), found, tools["open_reference"]("R1")[0]])
+        self.assertEqual(answers[1], answers[0])
+        self.assertEqual(answers[2], answers[0])
 
     def test_a_used_up_quota_ends_that_kind_of_look_only(self):
         library = self.shelf()
