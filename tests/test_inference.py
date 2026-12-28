@@ -492,7 +492,7 @@ class CodexHomeTest(unittest.TestCase):
 
     def test_a_missing_program_or_login_stops(self):
         self.which.return_value = None
-        with self.assertRaisesRegex(RuntimeError, "CLI"):
+        with self.assertRaisesRegex(RuntimeError, "没有找到 Codex"):
             settings()
         self.which.return_value = "codex.exe"
         self.auth.write_text('{"auth_mode":"apikey","OPENAI_API_KEY":"private"}')
@@ -501,7 +501,7 @@ class CodexHomeTest(unittest.TestCase):
         self.auth.unlink()
         with self.assertRaisesRegex(RuntimeError, "auth.json"):
             settings()
-        for backend in ("", "auto", "codex"):
+        for backend in ("auto", "codex"):
             with patch.dict(os.environ, VMA_CRITIC_BACKEND=backend), self.assertRaisesRegex(RuntimeError, "VMA_CRITIC_BACKEND"):
                 settings()
 

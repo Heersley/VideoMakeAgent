@@ -1,0 +1,18 @@
+# What is written into 偏好.md or 经验.md is shown to the user first. The command holds the whole text.
+prefix_rule(
+    pattern = ["videomakeagent", "library", "note"],
+    decision = "prompt",
+    justification = "写进创作库的偏好、反馈和经验，要用户本人看过才算数。",
+    match = ["videomakeagent library note 底线 x --source y"],
+    not_match = ["videomakeagent library search 水面"],
+)
+prefix_rule(pattern = ["videomakeagent", "python", "-m", "creative_library", "note"], decision = "prompt")
+
+# Another model service sees the films of this folder only after the user has agreed.
+prefix_rule(
+    pattern = ["videomakeagent", "models", "allow"],
+    decision = "prompt",
+    justification = "这一家会收到送审的画面和声音、评语和讨论，用的是它那边的额度。",
+    match = ["videomakeagent models allow codex"],
+    not_match = ["videomakeagent models --json", "videomakeagent models auto"],
+)

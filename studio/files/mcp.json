@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "videomakeagent": {
+      "command": "videomakeagent",
+      "args": ["mcp"],
+      "alwaysLoad": true
+    }
+  }
+}

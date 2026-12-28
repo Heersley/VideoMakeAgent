@@ -11,6 +11,7 @@ from pathlib import Path
 from critic.codex_isolated import (
     CODE_MODE_DISABLED,
     IsolationViolation,
+    NoAnswer,
     _environment,
     _temporary_root,
 )
@@ -81,11 +82,18 @@ def _reasoning_id(item):
     return item["id"]
 
 
+def _reason(data):
+    error = data.get("error")
+    said = error.get("message") if isinstance(error, dict) else None
+    return f"Codex did not answer: {' '.join(str(said or 'no reason given').split())[:300]}"
+
+
 class AppServer:
     transport = "codex_app_server"
 
-    def __init__(self, exe, auth):
+    def __init__(self, exe, auth, *, requested=None):
         self.exe, self.auth = exe, auth
+        self.requested = os.getenv("VMA_CRITIC_CODEX_MODEL") if requested is None else requested
         self.stack = ExitStack()
         self.seq = 0
         self.thread = None
@@ -171,7 +179,7 @@ class AppServer:
                 require(data["status"] == "disabled")
                 continue
             if name == "error":
-                raise RuntimeError("Codex inference failed. Check login, quota or connectivity")
+                raise NoAnswer(_reason(data))
             if (
                 name in ("thread/closed", "thread/status/changed")
                 and data["threadId"] in self.retired
@@ -191,7 +199,7 @@ class AppServer:
                 continue
             if name == "thread/status/changed":
                 require(
-                    data["status"]["type"] in ("active", "idle")
+                    data["status"]["type"] in ("active", "idle", "systemError")  # the last is followed by the reason
                     and not data["status"].get("activeFlags")
                 )
                 continue
@@ -230,7 +238,7 @@ class AppServer:
         timer.start()
         try:
             self._initialize()
-            requested = os.getenv("VMA_CRITIC_CODEX_MODEL")
+            requested = self.requested
             models = self._rpc("model/list", {"limit": 100})["data"]
             entry = next(
                 (
@@ -265,7 +273,7 @@ class AppServer:
             "modelProvider": PROVIDER,
             "baseInstructions": system,
         }
-        model = os.getenv("VMA_CRITIC_CODEX_MODEL")
+        model = self.requested
         if model:
             args["model"] = model
         response = self._rpc("thread/start", args)
@@ -318,7 +326,7 @@ class AppServer:
             elif method == "turn/completed":
                 turn = data["turn"]
                 if turn["status"] != "completed" or turn.get("error"):
-                    raise RuntimeError("Codex did not complete the turn")
+                    raise NoAnswer(_reason(turn))
                 require(turn["id"] == tid and raw is not None and not active)
                 require(len(turn["items"]) >= 1)
                 *prior, final = turn["items"]

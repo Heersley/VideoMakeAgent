@@ -1,0 +1,9 @@
+{
+  "env": {
+    "VMA_DIRECTOR": "claude"
+  },
+  "permissions": {
+    "ask": ["Bash(*videomakeagent library note *)", "Bash(*creative_library note *)", "Edit(.local/creative/*.md)", "Bash(*videomakeagent models allow *)", "Edit(.local/models.json)"],
+    "deny": ["Read(./.env)"]
+  }
+}

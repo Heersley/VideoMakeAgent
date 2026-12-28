@@ -6,6 +6,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from creative_library import films, notes
+from tools.locate import command
 
 LIST, PAGE, PICTURES = "总片.md", "创作库.html", "封面"
 SHELVES = (("我们的片子", 1), ("外部参考", 0))
@@ -58,7 +59,7 @@ def refresh(root, db):
     """Called after every change, so neither can fall behind."""
     root, everything, records = Path(root), films.films(db), notes.read(root)
     shelves = [(name, [f for f in everything if f["ours"] == ours]) for name, ours in SHELVES]
-    text = "# 总片\n\n自动生成，不要手改。看一部的镜头和画面用工具 `view_film`，或运行 `python -m creative_library open 编号`\n"
+    text = f"# 总片\n\n自动生成，不要手改。看一部的镜头和画面用工具 `view_film`，或运行 `{command('library', 'creative_library')} open 编号`\n"
     text += "".join(f"\n## {name}\n\n" + ("\n".join(map(line, shelf)) or "还没有。") + "\n" for name, shelf in shelves)
     count, devices = repertoire(db)
     text += f"\n## 用过的做法\n\n{DEVICES}\n\n{devices}\n" if count else ""

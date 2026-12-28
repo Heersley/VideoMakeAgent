@@ -10,7 +10,10 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[1]
+from tools.locate import PROGRAM, PROJECT
+
+REPO = PROGRAM
+OURS = {PROGRAM, PROJECT}  # neither the program nor the works may lie around the Critic or be named to it
 CONFIG = """\
 approval_policy = "never"
 web_search = "disabled"
@@ -58,6 +61,10 @@ CODE_MODE_DISABLED = {
 }
 
 
+class NoAnswer(RuntimeError):
+    """The service did not answer: no sign-in, no quota, no connection. It is for the user to say what happens next."""
+
+
 class IsolationViolation(RuntimeError):
     """The CLI produced an event outside the single-text-turn protocol."""
 
@@ -65,18 +72,18 @@ class IsolationViolation(RuntimeError):
 def settings():
     exe = shutil.which("codex")
     if not exe or (os.name == "nt" and Path(exe).suffix.lower() != ".exe"):
-        raise RuntimeError("codex_isolated requires the native Codex CLI on PATH")
+        raise RuntimeError("没有找到 Codex 的命令行程序 codex" + ("（要原生的 codex.exe）" if os.name == "nt" else ""))
     home = Path(os.getenv("CODEX_HOME") or Path.home() / ".codex")
     auth = home / "auth.json"
     if not auth.is_file():
-        raise RuntimeError("codex_isolated requires ChatGPT login in CODEX_HOME/auth.json")
+        raise RuntimeError("Codex 装了，还没有用 ChatGPT 账号登录过，缺少登录文件 auth.json")
     return str(Path(exe).absolute()), auth
 
 
 @contextmanager
 def _temporary_root():
     parent = Path(tempfile.gettempdir()).resolve()
-    if parent.is_relative_to(REPO):
+    if any(parent.is_relative_to(folder) for folder in OURS):
         raise RuntimeError("codex_isolated requires a system temp directory outside the repo")
     root = Path(tempfile.mkdtemp(prefix="vma-", dir=parent))
     try:
@@ -143,7 +150,7 @@ def _environment(root, auth):
 def _check_prompt(prompt):
     # Tool results can themselves be JSON encoded within a history string.
     normalized = re.sub(r"[\\/]+", "/", prompt).casefold()
-    if REPO.as_posix().casefold() in normalized:
+    if any(folder.as_posix().casefold() in normalized for folder in OURS):
         raise IsolationViolation("Repository path in Critic input")
 
 

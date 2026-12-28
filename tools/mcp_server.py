@@ -36,12 +36,12 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from creative_library import films, look
-from tools.locate import record
+from tools.locate import PROJECT, command, record
 
 server = MCPServer("videomakeagent", instructions=(
     "视频导演（Director）的三样感知工具，都只读：search_library 查以前的片子、镜头、用户的偏好和经验，view_film 看任意一段画面，"
-    "listen_audio 听声音。要不要用、何时用、结果怎么用，都由你决定。往创作库里写用命令 `python -m creative_library`，"
-    "其中 note 要用户本人同意。"))
+    "listen_audio 听声音。要不要用、何时用、结果怎么用，都由你决定。往创作库里写用命令 "
+    f"`{command('library', 'creative_library')}`，其中 note 要用户本人同意。"))
 READS = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 Film = Annotated[int | str, Field(description="创作库里的片号，例如 12；或项目里文件的路径，例如 Film/12.23/样片_V1/sample.mp4")]
 Span = Annotated[str | None, Field(description="起-止，例如 1:41-1:52，也可以写秒数 101-112。不给就是从头到尾")]
@@ -105,6 +105,8 @@ def listen_audio(
         path, seconds, _ = look.chosen(db, film)
         start, stop = look.part(span, seconds)
         measured = [listen.facts(*one[:2], one[2]) for one in listen.pieces(listen.sound(path, start, stop), start, piece)]
+    if not (PROJECT / "tools/listen.py").is_file():  # the captioner runs in a container that sees this folder only
+        return "\n".join([*measured, "这里只有量到的，没有听感。"])
     args = ["tools/listen.py", record(path), *([f"{start:g}-{stop:g}"] if span else []), "--piece", f"{piece:g}"]
     if os.name == "nt" and (listen.KIT / "bin/llama-server").is_file() and shutil.which("wsl.exe"):
         argv = json.dumps(["uv", "run", "--with", "numpy", "python", *args], ensure_ascii=False)

@@ -10,7 +10,7 @@ from itertools import groupby, zip_longest
 from pathlib import Path
 
 from creative_library import films, meaning, notes, page
-from tools.locate import PROJECT, record
+from tools.locate import PROGRAM, PROJECT, record
 
 SHOWN = 20  # of each sort that a search finds; more words narrow it down
 NEAR = 15  # shots that mean something similar
@@ -100,7 +100,7 @@ def search(root, db, words, *, film=None):
         *listed("相关反例", [note(n) for n in records if n["number"] in paired]),
     ] or ["没有找到。换个说法，或先看 总片.md 里有哪些片子。"]
     if why := meaning.missing(root):
-        text.append(f"只按字面找了，因为{why}。想按意思找，见 creative_library/README.md。")
+        text.append(f"只按字面找了，因为{why}。想按意思找，见 {record(PROGRAM / 'creative_library/README.md')}。")
     return "\n".join(text)
 
 

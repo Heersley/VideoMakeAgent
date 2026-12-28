@@ -1,50 +1,129 @@
 # VideoMakeAgent
 
-> 给它一个想法，让它自主完成导演、设计、编程、渲染、审视与重新创作。
+## VideoMakeAgent 是什么
+它是一个通用的视频制作Agent，支持大部分的题材。给Agent一个**想法**它就能自己做出视频。<br>
+你可以只给一个题目，也可以附上剧本、录音、实拍素材或参考片。Agent 负责构思、制作画面、处理声音、渲染和交付。<br>你随时可以补充要求、提出修改或叫停，不必逐步选方案、审样片。<br>
+Director Agent负责创作，Critic Agent负责评审评审成片的创意和表现力，减少人工审阅。
+## 设计哲学:FreeYourAgent
 
-我们希望将视频创作全权交给 Agent。
+**工程负责守住边界，Agent 负责在边界内发挥智慧。**<br>
 
-人类提出需求，Agent 自主研究、构思、寻找素材、创作、审视与重新创作，最终交付一部值得观众看完、记住的作品。
+## 工作示例
+在 Claude Code、Codex 或 Antigravity 里，像平常一样发一条消息就能启动。
+> 做一支 30 秒的短片。镜头始终对着同一扇窗，窗外从春天走到冬天，不用旁白。
 
-**从想法到成片，无需人类参与创作过程。**
+## 项目流程
 
-用户随时可以提供素材、表达偏好、提出修改或取消。这是用户的自由，作品的完成不依赖用户中途参与。
-
-这是项目的目标，目前仍在开发中。公开的是其中一部分组件，见下文。
-
-## FreeYourAgent
-
-**工程负责守住边界，Agent 负责在边界内发挥智慧。**
-
-给 Agent 清晰的目标、必要的工具和足够的选择空间。Let Agent do it.
-
-## 当前可用的能力
-
-目前公开的是独立审片、画面文字记录和本地创作库，完整的自主创作仍在开发中。Director 在创作宿主中工作。渲染时可[记录实际绘制的文字](docs/TEXT_REVIEW.md)，供独立 Critic 查询。Critic 使用独立的 LangChain Harness，自主决定看哪些画面、[复听哪些片段](critic/README.md#playback)、查哪些文字、何时提交评语。它也可以翻看片库里的外部参考片。首评写完后，Director 可以与 Critic 逐轮讨论。
-
-## 从本地测试开始
-
-Director 可用 [Creative Library](creative_library/README.md) 在本地收存影片和镜头说明，按字面或[按意思](creative_library/README.md#按意思找)检索，观看任意一段。查库、看片和听声音是[三个 MCP 工具](creative_library/README.md#director-的三个工具)，Claude Code 和 Codex 共用一个服务，画面直接出现在对话里。它们要先装 [uv](https://docs.astral.sh/uv/)。用户的偏好和做片子的经验是可以直接编辑的文本。新安装是空的，用 `add` 加入第一部影片。
-
-以下示例在仓库根目录用 Python 3.12 和 PowerShell 运行。测试自行生成合成样片，使用模拟模型，无需提供作品或模型密钥。装了 uv 时，MCP 工具那组测试第一次会下载它们的依赖，没装就跳过。
-
-```powershell
-python -m venv .local/critic-env
-$py = '.local/critic-env/Scripts/python.exe'
-& $py -m pip install -r critic/requirements.txt
-& $py -m unittest discover -s tests
+```mermaid
+flowchart LR
+    idea(["你的想法"]) --> director["导演<br/>构思、制作、渲染"]
+    director --> cut["一版影片"]
+    cut --> critic["独立审片<br/>匿名看片"]
+    critic -- 评语 --> director
+    director --> film(["成片"])
+    library[("创作库")] -. 想查就查 .-> director
 ```
 
-## 评审自己的第一部作品
+**导演（Director）** 就是和你对话的 Agent。它可以编写动画、剪辑实拍素材，也可以把两者结合起来，宿主能生成图像或视频时也用得上。比如拍窗外的四季，它可以先试做几秒秋冬交替的画面，回看片段，再决定保留这个转场还是换个拍法。
 
-1. 准备恒定帧率视频和渲染时生成的 `drawn.json`，两者必须来自同一版本。建议把作品和运行记录保存在 `.local/` 下。
-2. 按[运行说明](critic/README.md)选择多模态 API、其他 LangChain 模型或隔离的 Codex App Server。真实推理会向所选服务发送选取的画面、声音与消息，请先确认材料可用范围。仅授权画面时，先设置 `$env:VMA_CRITIC_AUDIO = '0'`。
-3. 在同一个终端中运行以下命令。首评从没有画面的请求开始，由 Critic 自己决定看什么。
+**独立审片（Critic）** 在全新会话里看匿名作品，自己挑片段细看。首评时，系统不提供你的原始要求、事先评价或导演的解释。写完首评后，双方可以讨论，最终由导演决定局部修改、重新构思或交付。
 
-```powershell
-$batch = '.local/reviews/片名_V1'
-& $py -m experiments.critic_007.run $batch .local/cut.mp4 .local/drawn.json
-Get-Content "$batch/trial/raw.md" -Encoding utf8
+**创作库** 起初是空的。收录影片后，导演可以按画面描述找到具体镜头，看看同一种做法用过几次。导演遵守你明确的底线，自行决定何时查阅其他偏好和经验。
+
+| Agent 自己决定 | 一定先问你 |
+|---|---|
+| 怎么讲、用什么画面、多长、什么画幅 | 把你的偏好、反馈和做片子的经验写进创作库 |
+| 要不要先试几秒，翻不翻旧片和参考片 | 让另一家的模型看你的片子 |
+| 审片意见采不采纳，什么时候算做完 | 公开发布，或者用到新的付费服务 |
+
+## 如何安装
+
+准备好 [uv](https://docs.astral.sh/uv/)、Git 和 FFmpeg，不需要显卡。新建一个空文件夹，在里面打开 Agent，发给它这句话。
+
+> 请按 https://github.com/Heersley/VideoMakeAgent 的 README 把 VideoMakeAgent 装到当前文件夹。
+
+装好以后，在同一文件夹里新开对话。宿主可能会问是否信任这个文件夹、要不要启用工具，同意后就可以说想拍什么了。第一次可以从 30 秒左右的短片试起。
+
+<details>
+<summary>手动安装、更新与卸载</summary>
+
+在作品文件夹里运行这两条命令，由 Agent 安装时也一样。
+
+```bash
+uv tool install --python 3.12 git+https://github.com/Heersley/VideoMakeAgent
+videomakeagent init
 ```
 
-首评写完后，Director 用 `python -m critic.dialogue "$batch/discussion" --review` 读取原评语，再决定是否开启[独立讨论](critic/README.md#discussion)。可发送消息或让 Critic 先选话题，双方都可以停止交流。讨论需要当时那版影片。不要提交凭据、私人作品或会话。
+- 依赖约占 700 MB，Python 3.12 由 uv 准备。
+- `init` 会说还缺什么、哪些同名文件你已经有了所以没动、现在由谁审片。Agent 安装时，请把这些转告用户。
+- 找不到 `videomakeagent` 时，运行 `uv tool update-shell`，再重启终端和 Agent。
+- 更新时运行 `uv tool upgrade videomakeagent`，再到作品文件夹运行 `videomakeagent init`。你改过的文件不动。
+- 卸载时在作品文件夹运行 `videomakeagent remove` 移除配置，再运行 `uv tool uninstall videomakeagent` 卸载程序。影片、剧本和创作库都留着。
+
+</details>
+
+## 谁导演，谁审片
+
+两边可以随意搭配，说一声就行。
+
+> 以后你做导演，让 Claude 审片。
+>
+> 这部片子请 Gemini 看看，我想让它听到原声。
+
+不说就用你正在用的这一家，花的是订阅额度。
+
+| 在哪里开工 | 默认审片 | 要先登录 |
+|---|---|---|
+| Claude Code | Claude | `claude` |
+| Codex | GPT | `codex` |
+| Antigravity | Gemini | `agy` |
+| 别的 Agent | 由你选 | 选中的那家 |
+
+- 审片用的是各家的命令行程序 `claude`、`codex` 和 `agy`，平时用桌面版的也要装好并登录。
+- 想让审片听到原声，就选 Gemini，或者支持音频的 GPT 和 API 模型。
+- 也可以用[自己的视觉模型 API](critic/README.md#backends)，地址和密钥填在文件夹的 `.env` 里，不用发到对话里。
+- 审片时选取的画面、声音和评语会发给对应的模型服务，所以换成别家之前会请你同意一次。
+- 没登录或者额度用完时，它会说明原因，列出能选的几家，由你决定。也可以先不审。
+
+<details>
+<summary>接入其他 Agent 宿主</summary>
+
+从作品文件夹启动 `videomakeagent mcp`，支持本地 stdio 的 MCP 客户端就能连接[三个只读工具](tools/mcp_server.py)，用来查创作库、看片和测量声音。宿主还可以加载[导演指引](studio/files/director.md)和两个 Skill，一个讲[渲染](studio/files/render-film.md)，一个讲[谁导演、谁审片](studio/files/models.md)。
+
+没有自带独立审片的宿主也能当导演，审片交给你已有的订阅或自己的 API。
+
+接入时确认三件事：模型能看到返回的画面，宿主能运行渲染命令，写入偏好和经验、换别家审片之前能请用户本人确认。
+
+</details>
+
+## 继续修改同一部片子
+
+下次打开同一文件夹，就能接着改。每一版单独存放，旧版本不会被盖掉。
+
+> 保留前 20 秒。最后一片叶子落下时，让第一片雪刚好飘进来。
+
+## 文件在哪里
+
+| 位置 | 放什么 |
+|---|---|
+| `Film/` | 成片和每一版样片 |
+| `films/` | 剧本和制作代码 |
+| `.local/` | 创作库、审片记录、素材和参考片 |
+| `docs/PRINCIPLES.md` | 导演和审片共同遵守的创作原则，可以改成你自己的 |
+| `.env` | 你自己的接口地址和密钥，用自己的 API 时才有 |
+
+## 参与开发
+
+克隆下来的仓库本身就能用，`videomakeagent …` 写成 `uv run --no-sync python -m studio …`。
+
+```bash
+git clone https://github.com/Heersley/VideoMakeAgent
+cd VideoMakeAgent
+uv venv --python 3.12
+uv pip install -e .
+uv run --no-sync python -m unittest discover -s tests
+```
+
+测试自己生成合成的小片子，用模拟模型，不需要密钥，几分钟跑完。
+
+[创作原则](docs/PRINCIPLES.md) · [创作库](creative_library/README.md) · [独立审片](critic/README.md) · [画面文字记录](docs/TEXT_REVIEW.md) · [更新日志](CHANGELOG.md) · [MIT 许可证](LICENSE)

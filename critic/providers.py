@@ -2,16 +2,17 @@
 
 import os
 from contextlib import contextmanager
-from urllib.parse import urlsplit
 
 import httpx
 from langchain.chat_models import init_chat_model
 from langchain_core.globals import get_llm_cache
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from critic import antigravity_isolated, claude_isolated, codex_isolated
+from critic import antigravity_isolated, claude_isolated
+from critic.codex_isolated import NoAnswer
 from critic.playback import Playback
 from critic.protocol import unique_fields
+from critic.selection import HOSTS, SelectionError, choices, resolve
 
 
 def _enabled(name, supported):
@@ -30,6 +31,9 @@ def capabilities(session):
         video = False
     elif session.transport == claude_isolated.TRANSPORT:
         audio, video = False, False
+    elif session.transport == antigravity_isolated.TRANSPORT:
+        # It takes MP4 as well, but how densely it samples one is unknown. Pictures are certain.
+        audio, video = session.hears(), None
     elif session.transport == "langchain":
         profile = session.model.profile or {}
         audio, video = profile.get("audio_inputs"), profile.get("video_inputs")
@@ -39,44 +43,23 @@ def capabilities(session):
 
 
 # Subscription hosts that own a live process. A worker keeps one per discussion.
-SESSION_HOSTS = ("codex_isolated", "claude_isolated")
+SESSION_HOSTS = tuple(f"{name}_isolated" for name in HOSTS)
 
 
-def settings():
-    backend = os.getenv("VMA_CRITIC_BACKEND", "").strip()
-    hosts = {
-        "codex_isolated": codex_isolated,
-        "claude_isolated": claude_isolated,
-        "antigravity_isolated": antigravity_isolated,
-    }
-    if backend in hosts:
-        return backend, hosts[backend].settings()
-    model = os.getenv("VMA_CRITIC_MODEL", "").strip()
-    if backend == "langchain":
-        provider, _, name = model.partition(":")
-        if not provider or not name:
-            raise ValueError("Set VMA_CRITIC_MODEL to provider:model for LangChain")
-        return backend, (provider, name)
-    if backend != "api":
-        raise RuntimeError(
-            "Set VMA_CRITIC_BACKEND explicitly to api, langchain, codex_isolated "
-            "or claude_isolated (antigravity_isolated is reserved)"
-        )
-    endpoint = os.getenv("VMA_CRITIC_URL", "").strip()
-    if not endpoint or not model:
-        raise RuntimeError("Set VMA_CRITIC_URL and VMA_CRITIC_MODEL for direct visual inference")
-    url = urlsplit(endpoint)
-    local = url.hostname in ("localhost", "127.0.0.1", "::1")
-    if (
-        not url.hostname
-        or url.username
-        or url.password
-        or url.query
-        or url.fragment
-        or not (url.scheme == "https" or local and url.scheme == "http")
-    ):
-        raise ValueError("Expected HTTPS or local HTTP endpoint without credentials or query")
-    return backend, (endpoint, model)
+def settings(choice=None):
+    """The backend and what it starts with. Tells before a review begins that a program or its login is missing."""
+    choice = choice or resolve()
+    if choice.backend in SESSION_HOSTS:
+        try:
+            config = HOSTS[choice.service][0].settings()
+        except RuntimeError as exc:
+            raise SelectionError(f"{exc}\n{choices()}") from exc
+        if choice.service != "codex":  # it takes its model when a session opens
+            config = (config[0], choice.model or None, *config[2:])
+        return choice.backend, config
+    if choice.backend == "langchain":
+        return choice.backend, tuple(choice.model.split(":", 1))
+    return choice.backend, (choice.url, choice.model)
 
 
 class ChatAPI:
@@ -89,17 +72,22 @@ class ChatAPI:
 
     def complete(self, request, info, folder):
         info["model"] = self.model
-        response = self.client.post(
-            self.endpoint,
-            json={
-                "model": self.model,
-                "messages": request.chat_input(self.transport),
-                "stream": False,
-            },
-        )
+        try:
+            response = self.client.post(
+                self.endpoint,
+                json={
+                    "model": self.model,
+                    "messages": request.chat_input(self.transport),
+                    "stream": False,
+                },
+            )
+        except httpx.HTTPError as error:
+            raise NoAnswer(f"{self.endpoint} cannot be reached: {type(error).__name__}") from error
         if response.status_code != 200:
-            raise RuntimeError(f"Critic endpoint returned HTTP {response.status_code}")
+            raise NoAnswer(f"Critic endpoint returned HTTP {response.status_code}")
         data = response.json(object_pairs_hook=unique_fields)
+        if isinstance(data.get("model"), str) and data["model"]:
+            info["model"] = data["model"]
         (choice,) = data["choices"]
         msg = choice["message"]
         if (
@@ -128,12 +116,15 @@ class LangChainChat:
     def complete(self, request, info, folder):
         info["model"] = self.name
         system, user = request.chat_input(self.transport)
-        reply = self.model.invoke(
-            [
-                SystemMessage(content=system["content"]),
-                HumanMessage(content=user["content"]),
-            ]
-        )
+        try:
+            reply = self.model.invoke(
+                [
+                    SystemMessage(content=system["content"]),
+                    HumanMessage(content=user["content"]),
+                ]
+            )
+        except Exception as error:  # every provider has its own. Only the name, for the text may quote a key
+            raise NoAnswer(f"{self.name} did not answer: {type(error).__name__}") from error
         if (
             reply.type != "ai"
             or reply.tool_calls
@@ -153,26 +144,32 @@ class LangChainChat:
 
 
 @contextmanager
-def open_provider(model=None):
+def open_provider(model=None, choice=None):
     if model is not None:
         yield LangChainChat(model, type(model).__name__)
         return
-    backend, config = settings()
+    choice = choice or resolve()
+    backend, config = settings(choice)
     if backend == "codex_isolated":
         from critic.app_server import AppServer
 
-        with AppServer(*config) as server:
+        with AppServer(*config, requested=choice.model) as server:
             yield server
     elif backend == "claude_isolated":
         with claude_isolated.ClaudeCode(*config) as session:
             yield session
+    elif backend == "antigravity_isolated":
+        with antigravity_isolated.Antigravity(*config) as session:
+            yield session
     elif backend == "langchain":
         provider, name = config
-        chat = init_chat_model(name, model_provider=provider, max_retries=0)
+        try:
+            chat = init_chat_model(name, model_provider=provider, max_retries=0)
+        except ImportError as error:
+            raise SelectionError(f"还缺 {provider} 的 LangChain 集成包。{error}") from error
         yield LangChainChat(chat, f"{provider}:{name}")
     else:
-        key = os.getenv("VMA_CRITIC_API_KEY")
-        headers = {"Authorization": f"Bearer {key}"} if key else {}
+        headers = {"Authorization": f"Bearer {choice.key}"} if choice.key else {}
         with httpx.Client(
             timeout=600, trust_env=False, follow_redirects=False, headers=headers
         ) as client:

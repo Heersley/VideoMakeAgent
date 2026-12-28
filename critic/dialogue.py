@@ -5,7 +5,6 @@ A turn counts once it has been written down. What was only said while a session 
 
 import argparse
 import json
-import os
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -16,12 +15,14 @@ from creative_library.films import ROOT
 from critic.context import Context, Limits
 from critic.evidence import MediaStore
 from critic.harness import run_turn
+from critic.codex_isolated import NoAnswer
 from critic.inference import InferenceModel
 from critic.playback import Playback
 from critic.protocol import DEFAULT_ACTION_BUDGET, DIALOGUE, REFERENCE_BUDGET
 from critic.providers import SESSION_HOSTS
 from critic.references import looked_at, screening_tools, shelf
 from critic.screening import Film
+from critic.selection import SelectionError, env, explain, kept, load_env, resolve
 from tools.history import LOCAL, keep
 from tools.locate import PROJECT, digest, find, record
 from tools.render_text import make_screen_lookup
@@ -39,7 +40,7 @@ def open_discussion(folder, video, drawn):
         db.execute("INSERT INTO review VALUES (?,?,?)", (record(video), record(drawn), json.dumps({"video": digest(video)})))
         db.execute("""CREATE TABLE turns(
             id INTEGER PRIMARY KEY, created TEXT DEFAULT CURRENT_TIMESTAMP,
-            director TEXT, kind TEXT, critic TEXT, messages TEXT)""")
+            director TEXT, kind TEXT, critic TEXT, messages TEXT, reviewer TEXT)""")
 
 
 def _connect(folder, *, readonly=False):
@@ -62,11 +63,35 @@ def _materials(db):
     return found, beside if beside.is_file() else found.with_name("drawn.json")
 
 
+def _has_reviewer(db):
+    return any(col[1] == "reviewer" for col in db.execute("PRAGMA table_info(turns)"))
+
+
 def history(folder):
     """Only the exchange, without pictures, file paths or model internals."""
     with closing(_connect(folder, readonly=True)) as db:
         db.row_factory = sqlite3.Row
-        return [dict(r) for r in db.execute("SELECT id, created, director, kind, critic FROM turns ORDER BY id")]
+        column = "reviewer" if _has_reviewer(db) else "NULL AS reviewer"
+        turns = db.execute(f"SELECT id, created, director, kind, critic, {column} FROM turns ORDER BY id")
+        return [{**r, "reviewer": json.loads(r["reviewer"] or "null")} for r in turns]
+
+
+def _speaker(folder):
+    """Who spoke last, in the discussion or in the first review before it. None where that was not yet written down."""
+    if turns := history(folder):
+        return turns[-1]["reviewer"]
+    return json.loads((_trial(folder) / "result.json").read_bytes()).get("reviewer")
+
+
+def _critic(folder, critic, model):
+    """The discussion goes on with whoever spoke last. Somebody else joins in only when asked for by name."""
+    last = _speaker(folder)
+    if critic or model is not None or not last or last["service"] == "injected" or env("VMA_CRITIC_BACKEND") or kept().get("critic") == "off":
+        return resolve(critic, model=model)
+    try:
+        return resolve(last["asked"])
+    except SelectionError as exc:
+        raise SelectionError(f"{exc}\n这场评审上一次说话的是 {last['service']}。也可以换一位接着聊，例如加 --critic auto，它看得到首评和之前的讨论。") from None
 
 
 def read_review(folder):
@@ -76,20 +101,20 @@ def read_review(folder):
     return (_trial(folder) / "raw.md").read_text(encoding="utf-8")
 
 
-def message_critic(folder, message, *, model=None, limit=DEFAULT_ACTION_BUDGET, library=None):
+def message_critic(folder, message, *, model=None, limit=DEFAULT_ACTION_BUDGET, library=None, critic=None):
     """Open one exchange with the Critic of this review."""
     if not isinstance(message, str) or not message.strip():
         raise ValueError("Empty Director message")
     if type(limit) is not int or not 0 <= limit <= DEFAULT_ACTION_BUDGET:
         raise ValueError("Invalid discussion budget")
     folder = Path(folder).resolve()
-    _connect(folder, readonly=True).close()
-    if model is None and os.getenv("VMA_CRITIC_BACKEND", "").strip() in SESSION_HOSTS:
+    choice = _critic(folder, critic, model)
+    if model is None and choice.backend in SESSION_HOSTS:
         from critic.worker import exchange
 
-        return exchange(folder, message, limit, library)
-    model = InferenceModel(work=folder / "calls", action_budget=limit, discussion=True, provider=model)
-    return _exchange(folder, message, limit, model, library)
+        return exchange(folder, message, limit, library, choice)
+    bridge = InferenceModel(work=folder / "calls", action_budget=limit, discussion=True, provider=model, choice=choice)
+    return _exchange(folder, message, limit, bridge, library)
 
 
 discuss = message_critic  # Existing Python callers.
@@ -124,20 +149,29 @@ def _exchange(folder, message, limit, bridge, library=None):
         db.execute("BEGIN IMMEDIATE")
         if db.execute("SELECT coalesce(max(id),0) FROM turns").fetchone()[0] != last_id:
             raise RuntimeError("Discussion changed during inference")
-        number = db.execute("INSERT INTO turns(director, kind, critic, messages) VALUES (?,?,?,?)", (message, kind, last.content, saved)).lastrowid
+        if not _has_reviewer(db):
+            db.execute("ALTER TABLE turns ADD COLUMN reviewer TEXT")
+        number = db.execute(
+            "INSERT INTO turns(director, kind, critic, messages, reviewer) VALUES (?,?,?,?,?)",
+            (message, kind, last.content, saved, json.dumps(bridge.reviewer(), ensure_ascii=False)),
+        ).lastrowid
     _write_down(folder)
     return {"id": number, "kind": kind, "critic": last.content}
 
 
 def _write_down(folder):
     """The same exchange as a text anyone can read."""
-    said = [f"## 第 {t['id']} 轮\n\n**Director**：{t['director']}\n\n**Critic**：{t['critic'] or '（没有发消息）'}\n" for t in history(folder)]
+    said = []
+    for t in history(folder):
+        who = "".join(f" · {name}" for name in ((t["reviewer"] or {}).get(key) for key in ("service", "model")) if name)
+        said.append(f"## 第 {t['id']} 轮{who}\n\n**Director**：{t['director']}\n\n**Critic**：{t['critic'] or '（没有发消息）'}\n")
     (Path(folder) / TEXT).write_text("# 首评后的讨论\n\n" + "\n".join(said), encoding="utf-8", newline="\n")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
+    parser.add_argument("--critic", metavar="WHO", help="go on with somebody else, such as claude:opus, codex, api or auto. Without it, whoever spoke last answers")
     choice = parser.add_mutually_exclusive_group(required=True)
     choice.add_argument("--review", action="store_true", help="read the first review")
     choice.add_argument("--message-critic", "--say", metavar="TEXT", help="send one Director message")
@@ -145,12 +179,20 @@ def main():
     choice.add_argument("--history", action="store_true")
     args = parser.parse_args()
     if args.review:
-        actions = json.loads((_trial(args.folder) / "result.json").read_bytes()).get("actions", [])
-        result = {"review": read_review(args.folder), "references": looked_at(actions)}
+        first = json.loads((_trial(args.folder) / "result.json").read_bytes())
+        result = {"review": read_review(args.folder), "reviewer": first.get("reviewer"), "references": looked_at(first.get("actions", []))}
     elif args.history:
         result = history(args.folder)
     else:
-        result = message_critic(args.folder, INVITATION if args.invite else args.message_critic, library=ROOT)
+        try:
+            load_env()
+            before = _speaker(args.folder)
+            result = message_critic(args.folder, INVITATION if args.invite else args.message_critic, library=ROOT, critic=args.critic)
+        except (SelectionError, NoAnswer) as exc:
+            raise SystemExit(explain(exc)) from None
+        now = result["reviewer"] = _speaker(args.folder)
+        if before and before["service"] != now["service"]:
+            result["note"] = f"上一次说话的是 {before['service']}，这一次换成了 {now['service']}。它看得到首评和之前的讨论，不算独立意见。要独立意见，换一个批次做首评。"
         text = args.folder.resolve() / TEXT
         if text.is_relative_to(LOCAL / "reviews"):
             keep(f"讨论 {text.parent.parent.name} 第 {result['id']} 轮", text)

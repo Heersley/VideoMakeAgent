@@ -1,6 +1,9 @@
-"""Where a film is now. A record keeps its path and the SHA-256 of the original, taken once.
+"""Where the works are, and where a film is now.
 
-A film that was moved, or sorted into another folder, is found by that hash. Nothing has to be copied or rewritten.
+The program can lie anywhere. The films, the library and the reviews lie in a folder of works, and every part asks here which one that is.
+
+A record keeps a film's path and the SHA-256 of the original, taken once. A film that was moved, or sorted into another folder, is found
+by that hash. Nothing has to be copied or rewritten.
 """
 
 import json
@@ -11,7 +14,22 @@ from pathlib import Path, PureWindowsPath
 
 from tools.text_review import sha256
 
-PROJECT = Path(__file__).resolve().parents[1]
+PROGRAM = Path(__file__).resolve().parents[1]
+MARK = ".videomakeagent.json"  # lies in a folder of works: its settings, and what `videomakeagent init` put there
+
+
+def works():
+    """The nearest folder with the mark, from here upwards. Where the program is developed, that folder holds works itself.
+    None: nobody has prepared a folder here."""
+    here = Path.cwd().resolve()
+    for folder in (here, *here.parents):
+        if (folder / MARK).is_file():
+            return folder
+    return PROGRAM if (PROGRAM / "AGENTS.md").is_file() else None
+
+
+PROJECT = works() or Path.cwd().resolve()
+SETTINGS = json.loads((PROJECT / MARK).read_text(encoding="utf-8")) if (PROJECT / MARK).is_file() else {}
 HOMES = ("Film", ".local/creative/media")  # the folders in which films live
 VIDEO = {".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi"}
 
@@ -39,6 +57,11 @@ def media_tool(name):
     if os.name == "nt" and (folder := _windows_ffmpeg()):
         return str(folder / f"{name}.exe")
     return name
+
+
+def command(part, module):
+    """How a part of the program is called from this folder."""
+    return f"python -m {module}" if PROJECT == PROGRAM else f"videomakeagent {part}"
 
 
 def record(path):

@@ -17,8 +17,8 @@ if HAS_CHAIN:
     from PIL import ImageFont
 
     from critic import claude_isolated as cc
-    from critic import worker
-    from critic.codex_isolated import REPO, IsolationViolation
+    from critic import live, worker
+    from critic.codex_isolated import REPO, IsolationViolation, NoAnswer
     from critic.dialogue import _exchange, history, read_review
     from critic.evidence import evidence_id
     from critic.harness import ROLE
@@ -58,6 +58,7 @@ def answer():
     return item
 
 
+model = "claude-sonnet-5-5" if "sonnet" in sys.argv else "claude-opus-5-5"
 if (state / "stall").exists():
     time.sleep(30)  # Never read stdin, so a large request blocks the writer.
 record(
@@ -69,7 +70,7 @@ record(
 )
 init = {
     "type": "system", "subtype": "init", "cwd": os.getcwd(), "session_id": session,
-    "tools": [], "mcp_servers": [], "model": "claude-opus-5-5", "permissionMode": "default",
+    "tools": [], "mcp_servers": [], "model": model, "permissionMode": "default",
     "slash_commands": [], "apiKeySource": "none", "claude_code_version": "2.1.348",
     "skills": [], "plugins": [{"name": "cc-plugin-sec-default", "path": "builtin"}],
     "additional_directories": [],
@@ -82,6 +83,8 @@ for line in sys.stdin:
     if "exit" in item:
         sys.exit(item["exit"])
     time.sleep(item.get("sleep", 0))
+    for event in item.get("before", []):
+        emit({"session_id": session, **event})
     if not turns and not item.get("no_init"):
         emit({**init, **item.get("init", {})})
     turns += 1
@@ -99,7 +102,7 @@ for line in sys.stdin:
           "session_id": session})
     for block in ({"type": "thinking", "thinking": ""}, {"type": "text", "text": text}):
         emit({"type": "assistant", "parent_tool_use_id": None, "session_id": session,
-              "message": {"id": ident, "model": "claude-opus-5-5", "role": "assistant",
+              "message": {"id": ident, "model": model, "role": "assistant",
                           "content": [block]}})
     emit({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"},
           "session_id": session})
@@ -226,6 +229,27 @@ class ClaudeSessionTest(unittest.TestCase):
         self.assertIn("剩余观察动作上限 8", texts(second))
         self.assertEqual({r["generation"] for r in records(self.batch / "trial")}, {1})
 
+    def test_a_connection_that_breaks_in_mid_answer_starts_over_once_with_the_same_context(self):
+        half = {"type": "assistant", "parent_tool_use_id": None,
+                "message": {"id": "m1", "model": "claude-opus-5-5", "role": "assistant", "content": [{"type": "text", "text": '{"fin'}]}}
+        resume = "Your response above was cut off mid-stream. Resume directly from where it stops."
+        cut = {"events": [half, {"type": "user", "isSynthetic": True, "message": {"role": "user", "content": [{"type": "text", "text": resume}]}}]}
+        self.answers(act("inspect_frame", film="A", second=1), cut, final("独立结论"))
+        screen(self.batch, self.video, self.drawn)
+        self.assertEqual((self.batch / "trial/raw.md").read_text(encoding="utf-8"), "独立结论")
+        self.assertEqual(len(self.log("start")), 2)
+        asked, again = self.log("message")[1:]
+        self.assertIn("作品编号 A", texts(again))  # everything visible goes out again, and nothing of the half answer
+        self.assertEqual(images(again), images(asked))
+        self.assertNotIn('{"fin', texts(again))
+        self.assertEqual([r.get("restarts") for r in records(self.batch / "trial")], [None, 1])
+
+        self.root = self.batch / "calls"
+        self.root.mkdir()
+        self.answers(cut)
+        with self.assertRaisesRegex(RuntimeError, "broke in the middle"):
+            self.one(cut)
+
     def test_fold_rebuilds_without_the_original_and_restore_appends(self):
         keys = [SimpleNamespace(hex=f"{i:032x}") for i in range(4)]
         key = evidence_id({"id": keys[0].hex})
@@ -323,6 +347,9 @@ class ClaudeSessionTest(unittest.TestCase):
         self.assertEqual(send("闲置之后")["critic"], "回复五")
         changed = send("换了配置", VMA_CRITIC_CLAUDE_MODEL="sonnet")
         self.assertEqual(changed["critic"], "回复六")
+        self.assertEqual(history(folder)[-1]["reviewer"], {
+            "asked": "claude:sonnet", "service": "claude", "model": "claude-sonnet-5-5",
+        })
         sent = self.log("message")[1:]
         pids = [entry["pid"] for entry in sent]
         self.assertNotIn(review, pids)
@@ -391,19 +418,23 @@ class ClaudeSessionTest(unittest.TestCase):
         for item, reason in cases:
             with self.subTest(reason=reason), self.assertRaisesRegex(IsolationViolation, reason):
                 self.one(item)
-        failed = {**done, "subtype": "error_during_execution", "is_error": True}
-        with self.assertRaisesRegex(RuntimeError, "login, quota"):
-            self.one({"events": [failed]})
+        for failed, reason in (({"result": "Not logged in · Please run /login"}, "did not answer: Not logged in · Please run /login"),
+                               ({"subtype": "error_during_execution", "result": None}, "did not answer: error_during_execution")):
+            with self.assertRaisesRegex(NoAnswer, reason):
+                self.one({"events": [{**done, "is_error": True, **failed}]})
         with self.assertRaisesRegex(RuntimeError, "exited"):
             self.one({"exit": 1})
         other = {"type": "system", "subtype": "model_refusal_fallback", "api_refusal_category": "bio",
                  "original_model": "claude-opus-5-6", "fallback_model": "claude-opus-5-5"}
-        with self.assertRaisesRegex(RuntimeError, "claude-opus-5-6 declined this request .*set VMA_CRITIC_CLAUDE_MODEL"):
+        with self.assertRaisesRegex(NoAnswer, "claude-opus-5-6 declined this request .*--critic claude:claude-opus-5-5"):
             self.one({"events": [other, done]})
-        with patch.object(cc, "TURN_SECONDS", 1), self.assertRaisesRegex(RuntimeError, "in time"):
+        with patch.object(live, "TURN_SECONDS", 1), self.assertRaisesRegex(RuntimeError, "in time"):
             self.one({"sleep": 3, "text": "{}"})
         self.assertEqual(self.one({"text": "```json\n{}\n```"}), "{}")
 
+        # With new settings Claude Code 2.1.358 tells a window to draw itself again, even before init.
+        redraw = {"type": "system", "subtype": "ui_invalidate", "event": "ui.render"}
+        self.assertEqual(self.one({"before": [redraw], "text": "{}"}), "{}")
         # A network hiccup is no violation. Claude Code sends the same request again by itself.
         retry = {"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 10,
                  "retry_delay_ms": 599, "error_status": None, "error": "unknown"}
@@ -421,7 +452,7 @@ class ClaudeSessionTest(unittest.TestCase):
         folder = self.batch / "blocked"
         folder.mkdir()
         started = time.monotonic()
-        with patch.object(cc, "TURN_SECONDS", 1), self.assertRaisesRegex(RuntimeError, "in time"):
+        with patch.object(live, "TURN_SECONDS", 1), self.assertRaisesRegex(RuntimeError, "in time"):
             session.complete(request, {}, folder)
         self.assertLess(time.monotonic() - started, 20)
         self.assertIsNone(session.process)
@@ -497,11 +528,8 @@ class ClaudeSessionTest(unittest.TestCase):
             expected = ("claude_isolated", (command, "opus", login / ".credentials.json"))
             self.assertEqual(settings(), expected)
             with patch("shutil.which", return_value=None), self.assertRaisesRegex(
-                RuntimeError, "Claude Code CLI"
+                RuntimeError, "没有找到 Claude Code"
             ):
-                settings()
-        with patch.dict(os.environ, VMA_CRITIC_BACKEND="antigravity_isolated"):
-            with self.assertRaisesRegex(RuntimeError, "reserved"):
                 settings()
         self.assertTrue(ROLE)
         self.assertEqual(self.log("start"), [])

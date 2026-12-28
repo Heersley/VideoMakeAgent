@@ -6,7 +6,7 @@ Critic 没有参与制作。它用全新的上下文看成片，写出第一份�
 
 ## 做一次首评
 
-先[选一个推理后端](#backends)，再在仓库根目录运行：
+在仓库根目录运行。默认由导演所在宿主那一家的模型来审，换别家见[谁来审片](#backends)：
 
 ```powershell
 $batch = '.local/reviews/12.23/片名_V1'
@@ -14,11 +14,13 @@ python -m experiments.critic_007.run $batch cut.mp4 drawn.json
 python -m critic.dialogue "$batch/discussion" --review
 ```
 
+装到自己的文件夹里以后，这两条命令写成 `videomakeagent review` 和 `videomakeagent discuss`。
+
 影片要用恒定帧率，`drawn.json` 是同一次渲染[记下的画面文字](../docs/TEXT_REVIEW.md)。批次目录由命令创建，以后可以移动或改名，名字不会发给模型。评语在 `trial/raw.md`，看过什么在 `trial/result.json`，每次请求的原样在 `trial/calls/`。
 
-第一条消息只有任务、用户的明确偏好、编号 A、片长和外部参考片的目录。看什么、按什么顺序、看不看参考、何时结束，都由 Critic 决定。
+首评请 Critic 以独立影评人的身份，依据观看体验评价匿名作品。第一条消息只有任务、[创作原则](../docs/PRINCIPLES.md)、编号 A、片长和外部参考片的目录。原则和导演读的是同一页，原样带上，每场都一样。看什么、按什么顺序、看不看参考、何时结束，都由 Critic 决定。
 
-受众由 Director 和 Critic 一起考虑。每场的任务里都有“内容要适合它的受众”，适合谁由 Critic 自己判断。用户说过这部片子给谁看时，再加 `--audience "信息学竞赛选手"`，第一条消息就多一句“用户说明，作品面向信息学竞赛选手。”只写用户自己说的，Director 的假设不写，免得影响独立判断。
+由 Critic 自己判断作品适合谁。首评不提供额外的作者身份、用户立场、指定受众、原始委托或导演解释。片中本来就有的内容仍可看到。旧命令请去掉 `--audience`，需要核对受众时可在[讨论](#discussion)中提供原文。
 
 | 工具 | 用来做什么 |
 |---|---|
@@ -33,27 +35,57 @@ python -m critic.dialogue "$batch/discussion" --review
 参考片来自[创作库](../creative_library/README.md)里别人的作品，每场评审都一样，Director 不为某部片子挑选。我们自己的片子、用户的话和 Director 的经验不在其中。运行 `--review` 时会一并列出 Critic 看过哪几部。
 
 <a id="backends"></a>
-## 推理后端
+## 谁来审片
 
-`VMA_CRITIC_BACKEND` 必须明确选一个。不自动切换，失败就停。
+导演和 Critic 可以各选各的。默认用导演所在宿主那一家：Claude Code 用 Claude，Codex 用 GPT，Antigravity 用 Gemini。程序从宿主给命令设的环境变量认出是哪一家，认不出来就停下，把能选的列出来。
 
-后端只负责推理。消息、工具、次数和证据都由本项目的 [LangChain](https://docs.langchain.com/oss/python/langchain/overview) 循环管理，模型每次只返回一行 JSON，拿不到文件路径，也用不了宿主自带的工具。换后端不影响评审方式。
+```powershell
+python -m studio models                   # 现在是谁，还能换谁
+python -m studio models claude:opus       # 这个文件夹以后都由它审
+python -m studio models auto              # 恢复默认。off 是暂时不审
+python -m experiments.critic_007.run --critic antigravity $batch cut.mp4 drawn.json   # 只这一场
+```
 
-| 值 | 用什么 | 设置 | 声音 | 动态画面 |
-|---|---|---|---|---|
-| `api` | 兼容 Chat Completions 的视觉模型 | `VMA_CRITIC_URL`、`VMA_CRITIC_MODEL`，按需 `VMA_CRITIC_API_KEY` | 确认服务支持后设 `VMA_CRITIC_AUDIO=1` | 图像序列 |
-| `langchain` | LangChain 支持的任何提供方，另装它的集成包 | `VMA_CRITIC_MODEL` 写成 `提供方:模型名` | 模型声明支持时可用 | 模型声明支持时给无声 MP4，否则图像序列 |
-| `claude_isolated` | Claude Code 订阅 | 可选 `VMA_CRITIC_CLAUDE_MODEL`，例如 `opus` | 不支持 | 图像序列 |
-| `codex_isolated` | Codex 订阅 | 可选 `VMA_CRITIC_CODEX_MODEL` | 模型声明支持时可用 | 图像序列 |
-| `antigravity_isolated` | 预留，选择后报错 | | | |
+装到自己的文件夹里以后，写成 `videomakeagent models` 和 `videomakeagent review --critic …`。
 
-- **API** 地址写完整的 Chat Completions 网址，只有本机地址可以用 HTTP。也可以在 Python 里给 `screen` 和 `message_critic` 传入 `model`。
-- **两种订阅** 使用本机已登录的 CLI，消耗该账号的额度。每场首评在仓库外的临时空目录里开一个进程，关闭宿主自带的项目指引、记忆、技能、插件、MCP 和工具，只留登录，结束后清理。出现工具调用或不认识的事件就停止。正常观察只追加新内容，折叠过的证据改变了历史时才重建会话。
+| 写法 | 用什么 | 声音 | 动态画面 |
+|---|---|---|---|
+| `claude` | Claude Code 订阅 | 不支持 | 图像序列 |
+| `codex` | Codex 订阅 | 模型声明支持时可用 | 图像序列 |
+| `antigravity` | Antigravity 订阅 | Gemini 模型可用 | 图像序列，`VMA_CRITIC_VIDEO=1` 时给无声 MP4 |
+| `api` | 自己的视觉模型，兼容 Chat Completions | 确认服务支持后设 `VMA_CRITIC_AUDIO=1` | 图像序列 |
+| `langchain:提供方:模型` | LangChain 支持的任何提供方，另装它的集成包 | 模型声明支持时可用 | 模型声明支持时给无声 MP4，否则图像序列 |
+
+前四种后面都可以加 `:模型名`。
+
+- **谁能看到片子**　导演自己这一家本来就看得到。别家要用户先同意，每个作品文件夹每家一次。命令是 `python -m studio models allow codex`，宿主会弹窗请用户本人确认，`deny` 收回。选择和同意记在 `.local/models.json`。这些命令不启动模型，不花额度。
+- **自己的 API**　写在作品文件夹的 `.env` 里，由用户自己填，填好就算同意。`models api` 会备好这个文件。地址要写完整的 Chat Completions 网址，只有本机地址可以用 HTTP。密钥只发给写在一起的那个地址，不进 Git 和评审记录，也不显示。
+
+  ```bash
+  VMA_CRITIC_URL=https://example.com/v1/chat/completions
+  VMA_CRITIC_MODEL=模型名
+  VMA_CRITIC_API_KEY=密钥
+  ```
+
+  LangChain 提供方的密钥也写在这里，例如 `DEEPSEEK_API_KEY`。它的集成包要装进同一个环境，用 uv 安装时加上 `--with langchain-deepseek`。本页其他 `VMA_CRITIC_…` 设置同样可以写进来。环境里已经有的，以环境为准。
+- **停下来的时候**　没装、没登录或额度用完，都会停下，写明原因，把能选的列出来。不自动换成别家。
+- **记录**　每场首评和每轮讨论都写着是哪一家、哪个模型。Critic 自己看不到这些。
+
+模型只负责推理。消息、工具、次数和证据都由本项目的 [LangChain](https://docs.langchain.com/oss/python/langchain/overview) 循环管理，模型每次只返回一行 JSON，拿不到文件路径，也用不了宿主自带的工具。换谁来审，评审方式都一样。宿主自带的子代理不能代替首评，它可能带上项目指引和会话内容，也没有次数限制和证据记录。
+
+- **三种订阅** 使用本机已登录的 CLI，消耗该账号的额度。每场首评在仓库外的临时空目录里开一个进程，关闭宿主自带的项目指引、记忆、技能、插件、MCP 和工具，只留登录，结束后清理。出现工具调用或不认识的事件就停止。正常观察只追加新内容，折叠过的证据改变了历史时才重建会话。
 - **Claude Code** 仍会附带临时目录、系统平台、日期、模型信息和账户邮箱，与作品无关。`run.json` 里的 `cost_usd` 是该会话到此为止的累计估算，每个会话取最后一次，不能逐次相加。
 - **Codex** 只接受 ChatGPT 文件登录，Windows 上需要 MXC 沙箱。
-- **Antigravity** 的无界面模式只接受文字，也没有关闭内置工具的开关，暂时不能隔离看片。等它支持后，按 [claude_isolated.py](claude_isolated.py) 的约定补全 [antigravity_isolated.py](antigravity_isolated.py)。要用 Gemini，可以先走 `langchain`。
+- **Antigravity** 走官方的 [`agy acp`](https://antigravity.google/docs/ide/extensions/acp/)，它能收图片和声音，`agy -p` 只收文字。要装命令行工具 `agy`，只有桌面版不够。登录存在系统钥匙串里，没登录过就先运行一次 `agy`。
+  - 它用单独的配置目录和单独的角色，系统提示只有 Critic 的职责，你的规则、技能、钩子和 MCP 都不加载。内置工具还剩一个关不掉的 `manage_task`，只能管本会话的后台任务，模型一旦调用就停止。
+  - 找不到角色时，`agy acp` 不报错，会换成带全部工具的默认角色，所以每场先核对它是谁，再发第一条消息。
+  - 额度用完或拒答时，它把错误当成普通回答返回。这里会认出来，停下并写明原因。
+  - 不写模型名就用它默认的 Gemini。默认的不是 Gemini 就停下，请你指定，例如 `antigravity:gemini-4-carbon-high`。写错时会列出能用的。它也提供 Claude 等模型，那些收不到声音，自动按只有画面处理。
+  - 它仍会附带日期、模型名和附件的临时路径，并把第一条消息交给一个小模型起标题，与评审无关。
 
 `VMA_CRITIC_AUDIO` 和 `VMA_CRITIC_VIDEO` 可设 `auto`（默认）、`0`（禁用）、`1`（明确要求）。不允许发送声音时，在首评前设 `VMA_CRITIC_AUDIO=0`，讨论也沿用。
+
+写代码的人也可以给 `screen` 和 `message_critic` 传入 `model` 或 `choice`，或者用环境变量 `VMA_CRITIC_BACKEND` 指定 `claude_isolated`、`codex_isolated`、`antigravity_isolated`、`api` 或 `langchain`。它优先于上面的选择，也算用户自己的决定。
 
 <a id="playback"></a>
 ## 动态画面与声音
@@ -83,16 +115,18 @@ python -m critic.dialogue "$batch/discussion" --review
 <a id="discussion"></a>
 ## 首评后的讨论
 
-首评写完才能讨论，讨论不改写首评。Director 读完自己决定，可以到此为止。
+首评写完才能讨论，讨论不改写首评。Director 读完自己决定，可以到此为止。若要核对原始要求，可用同一个消息入口转交与作品有关的委托原文，标明出处，和自己的解释分开。Critic 可坚持原判断、修正、复看、提问或保持沉默。
 
 ```powershell
 python -m critic.dialogue "$batch/discussion" --message-critic "想听听你对这个取舍的看法。"
+python -m critic.dialogue "$batch/discussion" --message-critic "委托原文「给竞赛选手讲一道题，画面里只出现棋子。」"
 python -m critic.dialogue "$batch/discussion" --invite     # 由 Critic 先选话题，也可以不说
 python -m critic.dialogue "$batch/discussion" --history
 ```
 
 - Critic 可以回答、反问、提新话题、保留异议或沉默。每轮有新的观察次数，也能查参考片。双方随时可以停。
-- 对话保存在 `discussion/讨论.md`。一轮写下来才算数，中途失败的不留痕迹，重发即可。
+- 讨论默认接着找上次说话的那一位。要换人接着聊，点名即可，例如加 `--critic codex`。新来的看得到首评和之前的讨论，不算独立意见。想要另一份独立意见，就换一个批次名字，请它从头做一次首评。
+- 对话保存在 `discussion/讨论.md`，每轮标明是谁。一轮写下来才算数，中途失败的不留痕迹，重发即可。
 - 订阅后端由[工作进程](worker.py)保持会话，连续几条命令接着同一段思路。空闲 180 秒自动退出，可用 `VMA_CRITIC_IDLE_SECONDS` 调整。
 - 讨论需要当时那版影片，它换了文件夹也能找到。影片不在了，评语照样能读。
 
@@ -102,6 +136,7 @@ python -m critic.dialogue "$batch/discussion" --history
 
 - 外部参考片若是可变帧率，按平均帧率换算的时间可能有偏差。
 - 模型收到了画面和声音，不等于看清了每一帧、听出了每个细节。
+- Antigravity 后端用真的 CLI 1.6.4 接本机的模拟模型测过，只在 Linux 上跑过，还没有用真账号评过片子。
 - 只向所选服务发送当前批次的画面、声音和消息。请先确认材料可以发给它。
 
 ## 测试
@@ -111,7 +146,7 @@ python -m critic.dialogue "$batch/discussion" --history
 ```powershell
 python -m venv .local/critic-env
 $py = '.local/critic-env/Scripts/python.exe'
-& $py -m pip install -r critic/requirements.txt
+& $py -m pip install -e .
 & $py -m unittest discover -s tests
 ```
 

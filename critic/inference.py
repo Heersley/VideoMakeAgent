@@ -32,6 +32,7 @@ from critic.protocol import (
     parse_answer,
 )
 from critic.providers import capabilities, open_provider, settings
+from critic.selection import Choice, resolve
 
 __all__ = ["InferenceModel", "settings"]
 
@@ -213,7 +214,7 @@ def infer(session, request, root, discussion, memory):
         if hasattr(session, "accepted"):
             session.accepted(request, history_blocks([message])[0][0])
         info["exit_code"] = 0
-        return message, more
+        return message, more, info.get("model")
     except RuntimeError as error:
         info["inspect"] = [str(error)]
         raise
@@ -231,7 +232,9 @@ class InferenceModel(BaseChatModel):
     discussion: bool = False
     context: Context | None = Field(default=None, exclude=True, repr=False)
     provider: BaseChatModel | None = Field(default=None, exclude=True, repr=False)
+    choice: Choice | None = Field(default=None, exclude=True, repr=False)
     _session: object = PrivateAttr(default=None)
+    _actual: str | None = PrivateAttr(default=None)
     _waiting: list = PrivateAttr(default_factory=list)  # looks asked for together with the last one
 
     @property
@@ -243,12 +246,17 @@ class InferenceModel(BaseChatModel):
         if self._session is not None:
             yield self
             return
-        with open_provider(self.provider) as session:
+        self.choice = self.choice or resolve(model=self.provider)
+        with open_provider(self.provider, self.choice) as session:
             self._session = session
             try:
                 yield self
             finally:
                 self._session = None
+
+    def reviewer(self):
+        """Who answered, for our own record."""
+        return self.choice.record(self._actual)
 
     def bind_tools(self, tools, **kwargs):
         schemas = [convert_to_openai_tool(t)["function"] for t in tools]
@@ -291,8 +299,11 @@ class InferenceModel(BaseChatModel):
         answer = next_look(waiting, request.actions) if messages[-1].type == "tool" else None
         if answer is None:
             with self.session():
-                answer, waiting = infer(
+                answer, waiting, actual = infer(
                     self._session, request, self.work / uuid4().hex, self.discussion, self.context
                 )
+                if self._actual and actual and actual != self._actual:
+                    raise RuntimeError("Critic changed model within a session")
+                self._actual = actual or self._actual
         self._waiting = waiting
         return ChatResult(generations=[ChatGeneration(message=answer)])

@@ -41,7 +41,7 @@ Windows 上需要能找到配套的 FFmpeg 和 FFprobe。电脑里有多套时�
 
 ## 命令行
 
-给人和脚本用，也管写入。只需要 Python 3.12 和 FFmpeg，在仓库根目录运行。想让 `search` 也按意思找，要先[装一次小模型](#按意思找)。
+给人和脚本用，也管写入。只需要 Python 3.12 和 FFmpeg，在仓库根目录运行。装到自己的文件夹里以后，`python -m creative_library` 写成 `videomakeagent library`。想让 `search` 也按意思找，要先[装一次小模型](#按意思找)。
 
 ```powershell
 python -m creative_library rules                      # 只显示底线和适用范围

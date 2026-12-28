@@ -4,7 +4,9 @@ import subprocess
 import time
 from pathlib import Path
 
-LOCAL = Path(__file__).resolve().parents[1] / ".local"
+from tools.locate import PROJECT
+
+LOCAL = PROJECT / ".local"
 
 
 def keep(message, *paths, home=LOCAL):

@@ -30,7 +30,7 @@ if HAS_CHAIN:
             return self
 
 
-@unittest.skipUnless(HAS_CHAIN, "install critic/requirements.txt for harness tests")
+@unittest.skipUnless(HAS_CHAIN, "install the packages in pyproject.toml for harness tests")
 class HarnessTest(unittest.TestCase):
     def setUp(self):
         root = Path(__file__).resolve().parents[1] / ".local/tmp"

@@ -1,0 +1,13 @@
+# Requests for approval go to the user, not to another model: see rules/library.rules.
+approvals_reviewer = "user"
+
+# The Director's three tools.
+[mcp_servers.videomakeagent]
+command = "videomakeagent"
+args = ["mcp"]
+omit_tools_from = ["deferred"]  # the model sees them from the start and need not search for them
+startup_timeout_sec = 60
+
+# Who directs. The independent Critic comes from the same maker unless the user chooses another.
+[shell_environment_policy.set]
+VMA_DIRECTOR = "codex"

@@ -25,8 +25,10 @@ if HAS_CHAIN:
     from critic import dialogue, worker
     from critic.dialogue import DIALOGUE, discuss, history, open_discussion, read_review
     from critic.harness import ROLE
+    from critic.selection import Choice
     from experiments.critic_005.run import render
-    from experiments.critic_007.run import TASK, screen
+    from experiments.critic_007 import run
+    from experiments.critic_007.run import screen
     from tools import locate
     from tools.text_review import sha256
 
@@ -69,17 +71,51 @@ class DialogueTest(unittest.TestCase):
         self.assertEqual([m.type for m in model.seen[0]], ["system", "human"])
         self.assertTrue(model.seen[0][0].content.startswith(ROLE))
         packet = rows(model.seen[0])
-        self.assertEqual(packet[-1]["content"], [TASK, "作品编号 A，时长 3.0 秒。"])
+        self.assertEqual(packet[-1]["content"], [f"{run.TASK}\n{run.principles()}", "作品编号 A，时长 3.0 秒。"])
         self.assertEqual(len(model.seen), 1)
         self.assertEqual(history(self.session), [])
 
-    def test_the_critic_is_told_whom_the_film_is_for_only_if_the_user_said_so(self):
-        model = says('{"final":"finding"}')
-        screen(self.batch, self.video, self.drawn, model=model, audience="信息学竞赛选手")
-        packet = rows(model.seen[0])
-        self.assertEqual(
-            packet[-1]["content"], [TASK, "用户说明，作品面向信息学竞赛选手。", "作品编号 A，时长 3.0 秒。"]
-        )
+    def test_first_impression_has_no_author_owner_stance_or_target_audience(self):
+        self.first_review()
+        task, work, *references = run.opening(self.video, ["R1 外部参考"])
+        self.assertIn("独立影评人", task)
+        self.assertIn("匿名作品", task)
+        self.assertNotRegex(run.TASK, "导演|委托|用户|作者|制作者|肯定|否定|鼓励|谄媚")
+        self.assertEqual(work, "作品编号 A，时长 3.0 秒。")
+        self.assertIn("R1 外部参考", "\n".join(references))
+        with self.assertRaises(TypeError):
+            run.opening(self.video, audience="信息学竞赛选手")
+
+    def test_only_discussion_can_receive_the_brief_and_it_preserves_the_first_impression(self):
+        brief = "以下是委托原文。\n给竞赛选手讲一道题，画面里只出现棋子。"
+        model = says('{"pass":true}')
+        with self.assertRaises(ValueError):
+            discuss(self.session, brief, model=model)
+        self.assertFalse(model.seen)
+        self.first_review()
+        before = {p: p.read_bytes() for p in self.trial.glob("*") if p.is_file()}
+        self.assertNotIn("竞赛选手", before[self.trial / "messages.json"].decode("utf-8"))
+        self.assertEqual(discuss(self.session, brief, model=model)["kind"], "pass")
+        request = rows(model.seen[0])
+        self.assertEqual(request[-2]["content"], ["independent finding"])
+        self.assertEqual(request[-1]["content"], [brief])
+        self.assertEqual(history(self.session)[0]["director"], brief)
+        self.assertEqual({p: p.read_bytes() for p in before}, before)
+
+    def test_every_review_carries_the_users_principles_word_for_word(self):
+        page = self.batch / "PRINCIPLES.md"
+        page.write_text("# 创作原则\n\n给人看的说明。\n\n- 第一条。\n- 第二条。\n", encoding="utf-8")
+        with patch.object(run, "PRINCIPLES", page):
+            model = says('{"final":"finding"}')
+            screen(self.batch, self.video, self.drawn, model=model)
+            self.assertEqual(rows(model.seen[0])[-1]["content"][0], f"{run.TASK}\n- 第一条。\n- 第二条。")
+            page.write_text("# 创作原则\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "No principles"):
+                run.opening(self.video)
+        # The page itself: general principles only, and nothing that tells where the Critic runs or which film was meant.
+        self.assertGreaterEqual(run.principles().count("- "), 3)
+        for word in ("《", "docs/", "http", "用户说"):
+            self.assertNotIn(word, run.principles())
 
     def test_nobody_answers_before_the_first_review_is_complete(self):
         with self.assertRaises(ValueError):
@@ -115,9 +151,9 @@ class DialogueTest(unittest.TestCase):
         self.assertEqual(
             (self.session / "讨论.md").read_text(encoding="utf-8"),
             "# 首评后的讨论\n\n"
-            "## 第 1 轮\n\n**Director**：explain\n\n**Critic**：which audience?\n\n"
-            "## 第 2 轮\n\n**Director**：beginners\n\n**Critic**：answer\n\n"
-            "## 第 3 轮\n\n**Director**：anything else?\n\n**Critic**：（没有发消息）\n",
+            "## 第 1 轮 · injected · Observer\n\n**Director**：explain\n\n**Critic**：which audience?\n\n"
+            "## 第 2 轮 · injected · Observer\n\n**Director**：beginners\n\n**Critic**：answer\n\n"
+            "## 第 3 轮 · injected · Observer\n\n**Director**：anything else?\n\n**Critic**：（没有发消息）\n",
         )
 
     def test_a_failed_turn_is_not_written_down(self):
@@ -163,11 +199,14 @@ class DialogueTest(unittest.TestCase):
                     shutil.copytree(self.trial, folder.parent / "trial")
                     with closing(sqlite3.connect(folder / "dialogue.sqlite")) as db, db:
                         db.execute("DROP TABLE review")
+                        db.execute("ALTER TABLE turns DROP COLUMN reviewer")
                         db.execute("CREATE TABLE review(trial TEXT, video TEXT, drawn TEXT, hashes TEXT)")
                         db.execute("INSERT INTO review VALUES (?,?,?,?)", ("gone", video, drawn, json.dumps(hashes)))
                     self.assertEqual(read_review(folder), "independent finding")
                     with patch.object(locate, "PROJECT", self.batch), patch.object(dialogue, "PROJECT", self.batch):
+                        self.assertEqual(history(folder), [])
                         self.assertEqual(discuss(folder, "next", model=says('{"final":"yes"}'))["critic"], "yes")
+                        self.assertEqual(history(folder)[0]["reviewer"]["asked"], "injected:Observer")
 
     def test_the_verdict_outlives_its_film(self):
         self.first_review()
@@ -190,23 +229,26 @@ class DialogueTest(unittest.TestCase):
             dialogue.main()
         self.assertEqual(
             json.loads(out.getvalue()),
-            {"review": "independent finding", "references": {"seen": {"R3": ["1–2.5 秒"]}, "searched": ["水面"]}},
+            {"review": "independent finding",
+             "reviewer": {"asked": "injected:Observer", "service": "injected", "model": "Observer"},
+             "references": {"seen": {"R3": ["1–2.5 秒"]}, "searched": ["水面"]}},
         )
 
     def test_a_turn_written_down_before_a_crash_is_not_lost(self):
         self.first_review()
 
         def dies(writes):
-            def spawn(folder, generation):
+            def spawn(folder, generation, choice):
                 if writes:
                     discuss(folder, "question", model=says('{"final":"answer"}'))
                 return SimpleNamespace(poll=lambda: 1)
 
             return patch.object(worker, "_spawn", spawn)
 
+        somebody = Choice("claude_isolated")
         with patch.object(worker, "signature", return_value="one"):
             with dies(True):
-                self.assertEqual(worker.exchange(self.session, "question", 1), {"id": 1, "kind": "reply", "critic": "answer"})
+                self.assertEqual(worker.exchange(self.session, "question", 1, None, somebody), {"id": 1, "kind": "reply", "critic": "answer"})
             with dies(False), self.assertRaisesRegex(RuntimeError, "send it again"):
-                worker.exchange(self.session, "question", 1)
+                worker.exchange(self.session, "question", 1, None, somebody)
         self.assertEqual(len(history(self.session)), 1)

@@ -1,5 +1,6 @@
 {
   "permissions": {
-    "ask": ["Bash(*creative_library note *)", "Edit(.local/creative/*.md)"]
+    "ask": ["Bash(*creative_library note *)", "Edit(.local/creative/*.md)", "Bash(*studio models allow *)", "Edit(.local/models.json)"],
+    "deny": ["Read(./.env)"]
   }
 }

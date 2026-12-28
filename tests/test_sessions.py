@@ -326,7 +326,7 @@ class AppServerTest(unittest.TestCase):
             )
             if fail:
                 self.assertNotEqual(p.returncode, 0)
-                self.assertIn("turn aborted", p.stderr)
+                self.assertRegex(p.stderr, "Codex did not answer: .*400(.|\n)*由用户选")  # why, and what the user can do
             else:
                 self.assertEqual(p.returncode, 0, p.stderr)
                 return json.loads(p.stdout)
@@ -472,6 +472,18 @@ class BoundaryTest(unittest.TestCase):
             srv.proc = SimpleNamespace(stdout=io.BytesIO(json.dumps(event).encode() + b"\n"))
             with self.assertRaises(codex_isolated.IsolationViolation):
                 srv._receive()
+
+    def test_a_quota_that_is_used_up_is_told_in_the_services_own_words(self):
+        # As the real App Server 0.178.0-alpha.5 answers an HTTP 429: first the state of the thread, then the reason.
+        srv = app_server.AppServer("unused", None)
+        srv.thread = "t"
+        events = [
+            {"method": "thread/status/changed", "params": {"threadId": "t", "status": {"type": "systemError"}}},
+            {"method": "error", "params": {"threadId": "t", "error": {"message": "You've hit your usage limit."}}},
+        ]
+        srv.proc = SimpleNamespace(stdout=io.BytesIO(b"".join(json.dumps(e).encode() + b"\n" for e in events)))
+        with self.assertRaisesRegex(codex_isolated.NoAnswer, "did not answer: You've hit your usage limit"):
+            srv._receive()
 
     def test_out_of_order_or_native_items_do_not_reach_graph(self):
         srv = app_server.AppServer("unused", None)

@@ -1,6 +1,5 @@
 """A per-discussion owner of a subscription host's live session. Local SQLite IPC only, no
-listener or credential in commands. The host itself (Codex App Server or Claude Code) is chosen
-by VMA_CRITIC_BACKEND and opened through the providers module."""
+listener or credential in commands. Whose session it is was decided before, see selection.py."""
 
 import json
 import os
@@ -13,8 +12,10 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from uuid import uuid4
 
-from critic.codex_isolated import REPO
+from critic.codex_isolated import NoAnswer
 from critic.providers import settings
+from critic.selection import resolve
+from tools.locate import PROGRAM, PROJECT
 
 IDLE = 180
 POLL = 0.10
@@ -48,17 +49,18 @@ def _describe(value):
     return value
 
 
-def signature():
-    backend, config = settings()
-    sources = sorted((REPO / "critic").glob("*.py"))
+def signature(choice=None):
+    choice = choice or resolve()
+    backend, config = settings(choice)
+    sources = sorted((PROGRAM / "critic").glob("*.py"))
     # A changed host, executable, login file, checkout or model must not reuse the context.
     data = [
         sys.executable,
-        str(REPO),
+        str(PROGRAM),
+        str(PROJECT),
         backend,
         _describe(config),
-        os.getenv("VMA_CRITIC_CODEX_MODEL"),
-        os.getenv("VMA_CRITIC_CLAUDE_MODEL"),
+        choice.model,
         os.getenv("VMA_CRITIC_AUDIO"),
         os.getenv("VMA_CRITIC_VIDEO"),
         os.getenv("VMA_CRITIC_IDLE_SECONDS"),
@@ -78,7 +80,7 @@ def _command(folder, generation):
     return [sys.executable, "-m", "critic.worker", str(folder), generation]
 
 
-def _spawn(folder, generation):
+def _spawn(folder, generation, choice):
     # The provider subprocess has its own, much smaller, allowlisted environment.
     env = {
         k: v
@@ -103,19 +105,20 @@ def _spawn(folder, generation):
             "NO_PROXY",
             "CODEX_HOME",
             "CLAUDE_CONFIG_DIR",
+            "DBUS_SESSION_BUS_ADDRESS",  # the keyring with Antigravity's sign-in, on Linux
+            "XDG_RUNTIME_DIR",
             "PYTHONPATH",
             "PYTHONUTF8",
-            "VMA_CRITIC_CODEX_MODEL",
-            "VMA_CRITIC_CLAUDE_MODEL",
             "VMA_CRITIC_AUDIO",
             "VMA_CRITIC_VIDEO",
             "VMA_CRITIC_IDLE_SECONDS",
-            "VMA_CRITIC_BACKEND",
         }
     }
+    env["VMA_CRITIC_BACKEND"] = choice.backend  # decided once, here
+    env[f"VMA_CRITIC_{choice.service.upper()}_MODEL"] = choice.model
     proc = subprocess.Popen(
         _command(folder, generation),
-        cwd=REPO,
+        cwd=PROJECT,
         env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
@@ -140,11 +143,12 @@ def _row(db):
     return db.execute("SELECT * FROM slot WHERE id=1").fetchone()
 
 
-def exchange(folder, message, limit, library=None):
+def exchange(folder, message, limit, library, choice):
     from critic.dialogue import history
 
     idle_seconds()
-    config, before = signature(), len(history(folder))
+    config = signature(choice)
+    before = len(history(folder))
     with lease(folder / "client.lock") as free, closing(_mailbox(folder)) as db:
         if not free:
             raise RuntimeError("Another exchange is in progress")
@@ -175,7 +179,9 @@ def exchange(folder, message, limit, library=None):
                     "INSERT OR REPLACE INTO slot VALUES(1,?,?,'queued',?,NULL)",
                     (generation, config, payload),
                 )
-        proc = None if warm else _spawn(folder, generation)
+        proc = None
+        if not warm:
+            proc = _spawn(folder, generation, choice)
         until = time.monotonic() + 60 + 600 * (2 * limit + 1)
         while time.monotonic() < until:
             row = _row(db)
@@ -184,7 +190,7 @@ def exchange(folder, message, limit, library=None):
             if row["result"]:
                 answer = json.loads(row["result"])
                 if "error" in answer:
-                    raise RuntimeError(answer["error"])
+                    raise (NoAnswer if answer.get("unanswered") else RuntimeError)(answer["error"])
                 return answer
             if (proc is not None and proc.poll() is not None) or (
                 proc is None and not active(folder)
@@ -203,11 +209,12 @@ def serve(folder, generation):
     from critic.inference import InferenceModel
 
     timeout = idle_seconds()
-    config = signature()
+    choice = resolve()
+    config = signature(choice)
     with lease(folder / "worker.lock") as own, closing(_mailbox(folder)) as db:
         if not own:
             return
-        bridge = InferenceModel(work=folder / "calls", discussion=True)
+        bridge = InferenceModel(work=folder / "calls", discussion=True, choice=choice)
         with bridge.session():
             deadline = time.monotonic() + timeout
             while True:
@@ -234,6 +241,8 @@ def serve(folder, generation):
                     message, limit, library = json.loads(row["payload"])
                     bridge.action_budget = limit
                     reply = _exchange(folder, message, limit, bridge, library)
+                except NoAnswer as exc:
+                    reply = {"error": str(exc), "unanswered": True}
                 except Exception as exc:  # noqa: BLE001 - report a sanitized failure across IPC, then exit
                     # Never continue from a remote transcript which SQLite didn't commit.
                     reply = {"error": f"Critic turn aborted ({type(exc).__name__}). Check calls/"}
