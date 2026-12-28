@@ -3,13 +3,13 @@
 ## VideoMakeAgent 是什么
 它是一个通用的视频制作Agent，支持大部分的题材。给Agent一个**想法**它就能自己做出视频。<br>
 你可以只给一个题目，也可以附上剧本、录音、实拍素材或参考片。Agent 负责构思、制作画面、处理声音、渲染和交付。<br>你随时可以补充要求、提出修改或叫停，不必逐步选方案、审样片。<br>
-Director Agent负责创作，Critic Agent负责评审评审成片的创意和表现力，减少人工审阅。
+Director Agent负责创作，Critic Agent负责评审成片的创意和表现力，减少人工审阅。
 ## 设计哲学:FreeYourAgent
 
 **工程负责守住边界，Agent 负责在边界内发挥智慧。**<br>
 
 ## 工作示例
-在 Claude Code、Codex 或 Antigravity 里，像平常一样发一条消息就能启动。
+在 Claude Code、Codex、Antigravity 或别的 Agent 里，像平常一样发一条消息就能启动。
 > 做一支 30 秒的短片。镜头始终对着同一扇窗，窗外从春天走到冬天，不用旁白。
 
 ## 项目流程
@@ -84,17 +84,6 @@ videomakeagent init
 - 也可以用[自己的视觉模型 API](critic/README.md#backends)，地址和密钥填在文件夹的 `.env` 里，不用发到对话里。
 - 审片时选取的画面、声音和评语会发给对应的模型服务，所以换成别家之前会请你同意一次。
 - 没登录或者额度用完时，它会说明原因，列出能选的几家，由你决定。也可以先不审。
-
-<details>
-<summary>接入其他 Agent 宿主</summary>
-
-从作品文件夹启动 `videomakeagent mcp`，支持本地 stdio 的 MCP 客户端就能连接[三个只读工具](tools/mcp_server.py)，用来查创作库、看片和测量声音。宿主还可以加载[导演指引](studio/files/director.md)和两个 Skill，一个讲[渲染](studio/files/render-film.md)，一个讲[谁导演、谁审片](studio/files/models.md)。
-
-没有自带独立审片的宿主也能当导演，审片交给你已有的订阅或自己的 API。
-
-接入时确认三件事：模型能看到返回的画面，宿主能运行渲染命令，写入偏好和经验、换别家审片之前能请用户本人确认。
-
-</details>
 
 ## 继续修改同一部片子
 

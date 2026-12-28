@@ -148,6 +148,15 @@ def view(root, db, film, span=None, count=None):
     return out, f"画面：{out}\n从左到右、从上到下：{'、'.join(map(films.clock, times))}"
 
 
+def hear(db, film, span=None, piece=30):
+    """What can be measured in the sound of a film or of any part of it, a line for each stretch. With them the file and the two ends."""
+    from tools import listen  # it needs NumPy, and nothing else here does
+
+    path, seconds, _ = chosen(db, film)
+    start, stop = part(span, seconds)
+    return [listen.facts(*one) for one in listen.pieces(listen.sound(path, start, stop), start, piece)], path, start, stop
+
+
 def whole(root, db, film, original):
     """A film of the library: the picture of all of it, and what can be seen when."""
     path, words = picture(root, db, film, original), len(films.shots(db, film["id"], drawn=True))

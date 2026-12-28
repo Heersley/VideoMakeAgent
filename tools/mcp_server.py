@@ -102,9 +102,7 @@ def listen_audio(
     from tools import listen  # Keep NumPy off the MCP startup path.
 
     with library(film) as db:
-        path, seconds, _ = look.chosen(db, film)
-        start, stop = look.part(span, seconds)
-        measured = [listen.facts(*one[:2], one[2]) for one in listen.pieces(listen.sound(path, start, stop), start, piece)]
+        measured, path, start, stop = look.hear(db, film, span, piece)
     if not (PROJECT / "tools/listen.py").is_file():  # the captioner runs in a container that sees this folder only
         return "\n".join([*measured, "这里只有量到的，没有听感。"])
     args = ["tools/listen.py", record(path), *([f"{start:g}-{stop:g}"] if span else []), "--piece", f"{piece:g}"]

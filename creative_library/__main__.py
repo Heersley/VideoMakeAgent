@@ -4,17 +4,21 @@
     python -m creative_library search 水面 倒影          # films, shots, words on the screen, wishes and experience, by word and by meaning
     python -m creative_library open 3                    # one film: a picture of all of it, and what can be seen when
     python -m creative_library view 3 1:41-1:52 --clip   # any span of it, as a picture and as a moving clip with sound
+    python -m creative_library view Film/a.mp4 0:10-0:15 # the same for any film of this project, also one that was just rendered
+    python -m creative_library listen Film/a.mp4         # how loud it is when, and where it is silent
     python -m creative_library add FILE --title 片名 --about 一句话 --origin "作者，链接，授权"
     python -m creative_library describe 3 "1:41-1:52 高尔顿板，落珠〔随机累积成形〕"   # what is there, and the device it uses
     python -m creative_library note 底线 "……" --source "用户原话，日期"
 
-Agents search and view through tools/mcp_server.py, which returns the pictures themselves. People and scripts can do it here.
+Agents search, view and listen through tools/mcp_server.py, which returns the pictures themselves. People, scripts and Agents whose
+host has no such tools do it here, and open the picture that is named.
 `note` puts words into the user's mouth or into the record, so the agent's host asks the user before it runs.
 Needs only Python and FFmpeg.
 """
 
 import argparse
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 
 from creative_library import films, look, notes, page
@@ -34,8 +38,13 @@ def view(root, db, args):
     picture, text = look.view(root, db, args.film, args.span, args.frames)
     print(text)
     if args.clip:
-        films.clip(films.file(db, films.film(db, args.film)), *films.span(args.span), picture.with_suffix(".mp4"))
+        path, seconds, _ = look.chosen(db, args.film)
+        films.clip(path, *look.part(args.span, seconds), picture.with_suffix(".mp4"))
         print(f"片段（有声音）：{picture.with_suffix('.mp4')}")
+
+
+def listen(root, db, args):
+    print("\n".join(look.hear(db, args.film, args.span, args.piece)[0]))
 
 
 def add(root, db, args):
@@ -73,11 +82,13 @@ def parser():
     find.add_argument("--film", type=int, help="only this film, in relevance order")
     one = sub.add_parser("open")
     one.add_argument("film", type=int)
-    part = sub.add_parser("view")
-    part.add_argument("film", type=int)
-    part.add_argument("span", help="1:41-1:52, or seconds: 101-112")
+    part, sound = sub.add_parser("view"), sub.add_parser("listen")
+    for one in (part, sound):
+        one.add_argument("film", help="its number in the library, or the path of a file of this project")
+        one.add_argument("span", nargs="?", help="1:41-1:52, or seconds: 101-112. Without it, all of it")
     part.add_argument("--clip", action="store_true")
-    part.add_argument("--frames", type=int, default=12, choices=range(1, 49), metavar="1-48")
+    part.add_argument("--frames", type=int, choices=range(1, 49), metavar="1-48")
+    sound.add_argument("--piece", type=float, default=30, help="seconds for one line")
     new = sub.add_parser("add")
     new.add_argument("file", type=Path)
     for name, text in (("--title", None), ("--about", "one sentence: what it is, not how good it is"), ("--origin", "author, link and licence, or how it was made")):
@@ -96,7 +107,7 @@ def parser():
     return command
 
 
-ACTIONS = {"search": search, "open": show, "view": view, "add": add, "describe": describe, "note": note}
+ACTIONS = {"search": search, "open": show, "view": view, "listen": listen, "add": add, "describe": describe, "note": note}
 
 
 def main(argv=None):
@@ -113,8 +124,9 @@ def main(argv=None):
     texts = [args.root / notes.WISHES, args.root / notes.STORY]
     if args.action == "note":
         keep("手工修改", *texts, home=args.root.parent)  # what was edited by hand is a version of its own
+    by_path = args.action in ("view", "listen") and not args.film.isdigit()  # that needs no library
     try:
-        with films.library(args.root, new=args.action in ("add", "note")) as db:
+        with nullcontext() if by_path else films.library(args.root, new=args.action in ("add", "note")) as db:
             changed = ACTIONS[args.action](args.root, db, args)
             if changed:
                 page.refresh(args.root, db)

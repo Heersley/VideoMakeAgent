@@ -1,5 +1,12 @@
 # 更新日志
 
+## 2026-12-28 · 换什么 Agent 都一样装、一样用
+
+- 安装和使用只有一种说法，不分宿主。`init` 会告诉正在安装的 Agent，指引、Skill 和工具服务各在哪里，需要时由它接到自己的宿主上。
+- 没有工具服务的宿主用命令，本事一样：`videomakeagent library view` 能直接看任意影片文件，新增 `videomakeagent library listen`。
+- 在 DeepSeek Harness 里默认由 DeepSeek 审片，只要在 `.env` 里填一个密钥。别的宿主里也能说“让 DeepSeek 审片”，写法是 `deepseek`。
+- 修好：宿主自己先读了 `.env`、只传来地址和模型名时，缺的密钥会补上。
+
 ## 2026-12-28 · 导演和审片可以随意搭配
 
 - 默认仍由导演所在宿主那一家的模型审片。现在可以说一声就换，例如“以后让 Claude 审片”“这次请 Gemini 看看”“恢复默认”。用法见 [critic/README.md](critic/README.md#backends)，命令是 `videomakeagent models`，单场用 `--critic`。

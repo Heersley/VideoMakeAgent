@@ -87,6 +87,19 @@ class LibraryTest(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "ends at 0:06"):
             self.do("view", 1, "0:05-0:09")
 
+    def test_a_film_that_was_just_rendered_can_be_seen_and_heard_without_a_library(self):
+        looked = self.do("view", "Film/12.23/片名_V1/own.mp4", "0:01-0:03", "--frames", 2, "--clip")
+        self.assertIn("0:01.5、0:02.5", looked)
+        picture = self.project / ".local/tmp/library/片名_V1_own_1-3.jpg"
+        self.assertIn(str(picture), looked)
+        self.assertTrue(picture.is_file() and picture.with_suffix(".mp4").is_file())
+        self.assertIn("从左到右", self.do("view", "Film/12.23/片名_V1/own.mp4"))
+        self.assertEqual(len(self.do("listen", "Film/12.23/片名_V1/own.mp4").splitlines()), 1)
+        for action in ("view", "listen"):
+            with self.assertRaisesRegex(SystemExit, "neither the number"):
+                self.do(action, "Film/nowhere.mp4")
+        self.assertFalse((self.root / films.NAME).exists())
+
     def test_other_words_with_a_similar_meaning_are_found_too(self):
         self.fill()
         self.do("describe", 1, "4-5 白鹭飞过湖面", "5-6 湖面，倒影变淡")

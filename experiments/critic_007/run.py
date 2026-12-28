@@ -90,7 +90,7 @@ if __name__ == "__main__":
         chosen = resolve(args.critic)
         settings(chosen)  # what is missing shows before anything is begun
     except SelectionError as exc:
-        raise SystemExit(str(exc)) from None
+        raise SystemExit(explain(exc)) from None
     batch = args.batch.resolve()
     if (batch / "trial").exists():
         raise SystemExit(f"{args.batch} 里已经有一场首评，做完没做完都留着。请换一个批次名字。")

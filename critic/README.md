@@ -37,7 +37,7 @@ python -m critic.dialogue "$batch/discussion" --review
 <a id="backends"></a>
 ## 谁来审片
 
-导演和 Critic 可以各选各的。默认用导演所在宿主那一家：Claude Code 用 Claude，Codex 用 GPT，Antigravity 用 Gemini。程序从宿主给命令设的环境变量认出是哪一家，认不出来就停下，把能选的列出来。
+导演和 Critic 可以各选各的。默认用导演所在宿主那一家：Claude Code 用 Claude，Codex 用 GPT，Antigravity 用 Gemini，DeepSeek Harness 用 DeepSeek。程序从宿主给命令设的环境变量认出是哪一家，认不出来就停下，把能选的列出来。
 
 ```powershell
 python -m studio models                   # 现在是谁，还能换谁
@@ -53,13 +53,14 @@ python -m experiments.critic_007.run --critic antigravity $batch cut.mp4 drawn.j
 | `claude` | Claude Code 订阅 | 不支持 | 图像序列 |
 | `codex` | Codex 订阅 | 模型声明支持时可用 | 图像序列 |
 | `antigravity` | Antigravity 订阅 | Gemini 模型可用 | 图像序列，`VMA_CRITIC_VIDEO=1` 时给无声 MP4 |
-| `api` | 自己的视觉模型，兼容 Chat Completions | 确认服务支持后设 `VMA_CRITIC_AUDIO=1` | 图像序列 |
+| `deepseek` | 自己的 DeepSeek 密钥，默认 `deepseek-flash` | 不支持 | 图像序列 |
+| `api` | 自己的别的视觉模型，兼容 Chat Completions | 确认服务支持后设 `VMA_CRITIC_AUDIO=1` | 图像序列 |
 | `langchain:提供方:模型` | LangChain 支持的任何提供方，另装它的集成包 | 模型声明支持时可用 | 模型声明支持时给无声 MP4，否则图像序列 |
 
-前四种后面都可以加 `:模型名`。
+前五种后面都可以加 `:模型名`。
 
 - **谁能看到片子**　导演自己这一家本来就看得到。别家要用户先同意，每个作品文件夹每家一次。命令是 `python -m studio models allow codex`，宿主会弹窗请用户本人确认，`deny` 收回。选择和同意记在 `.local/models.json`。这些命令不启动模型，不花额度。
-- **自己的 API**　写在作品文件夹的 `.env` 里，由用户自己填，填好就算同意。`models api` 会备好这个文件。地址要写完整的 Chat Completions 网址，只有本机地址可以用 HTTP。密钥只发给写在一起的那个地址，不进 Git 和评审记录，也不显示。
+- **自己的密钥**　写在作品文件夹的 `.env` 里，由用户自己填，填好就算同意。DeepSeek 只要一行 `DEEPSEEK_API_KEY=密钥`，`models deepseek` 会备好这个文件。别的视觉模型用 `models api`，要填三行。地址要写完整的 Chat Completions 网址，只有本机地址可以用 HTTP。密钥只发给它那一家，不进 Git 和评审记录，也不显示。
 
   ```bash
   VMA_CRITIC_URL=https://example.com/v1/chat/completions

@@ -12,7 +12,7 @@ from critic import antigravity_isolated, claude_isolated
 from critic.codex_isolated import NoAnswer
 from critic.playback import Playback
 from critic.protocol import unique_fields
-from critic.selection import HOSTS, SelectionError, choices, resolve
+from critic.selection import PROGRAMS, SelectionError, Undecided, resolve
 
 
 def _enabled(name, supported):
@@ -43,7 +43,7 @@ def capabilities(session):
 
 
 # Subscription hosts that own a live process. A worker keeps one per discussion.
-SESSION_HOSTS = tuple(f"{name}_isolated" for name in HOSTS)
+SESSION_HOSTS = tuple(f"{name}_isolated" for name in PROGRAMS)
 
 
 def settings(choice=None):
@@ -51,9 +51,9 @@ def settings(choice=None):
     choice = choice or resolve()
     if choice.backend in SESSION_HOSTS:
         try:
-            config = HOSTS[choice.service][0].settings()
+            config = PROGRAMS[choice.service].settings()
         except RuntimeError as exc:
-            raise SelectionError(f"{exc}\n{choices()}") from exc
+            raise Undecided(str(exc)) from exc
         if choice.service != "codex":  # it takes its model when a session opens
             config = (config[0], choice.model or None, *config[2:])
         return choice.backend, config

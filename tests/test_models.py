@@ -22,14 +22,13 @@ from studio import models
 
 ROOT = Path(__file__).resolve().parents[1]
 HAS_CHAIN = importlib.util.find_spec("langchain") is not None
-MARKS = {name: mark for name, (_, mark) in selection.HOSTS.items()}
 ADDRESS = "https://vision.example.com/v1/chat/completions"
 
 
 class ModelsTest(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        ours = ("VMA_", "CODEX_", "CLAUDE", "ANTIGRAVITY_")
+        ours = ("VMA_", "CODEX_", "CLAUDE", "ANTIGRAVITY_", "DSH_", "DEEPSEEK_")
         self.enterContext(patch.dict(os.environ, {k: v for k, v in os.environ.items() if not k.startswith(ours)}, clear=True))
         (self.folder / "auth.json").write_text("{}", encoding="utf-8")
         os.environ["CODEX_HOME"] = str(self.folder)
@@ -41,11 +40,11 @@ class ModelsTest(unittest.TestCase):
         return resolve(spec, folder=self.folder).service
 
     def test_the_critic_comes_from_the_directors_own_maker(self):
-        for name, mark in MARKS.items():
-            with self.subTest(name), patch.dict(os.environ, {mark: "1"}):
+        for name in selection.PROGRAMS:
+            with self.subTest(name), patch.dict(os.environ, {selection.MARKS[name]: "1"}):
                 self.assertEqual(self.service(), name)
-        with patch.dict(os.environ, {mark: "1" for mark in MARKS.values()}):  # one host started inside another
-            with self.assertRaisesRegex(SelectionError, "没有认出"):
+        with patch.dict(os.environ, {mark: "1" for mark in selection.MARKS.values()}):  # one host started inside another
+            with self.assertRaisesRegex(SelectionError, "没有自带独立审片"):
                 self.service()
             os.environ["VMA_DIRECTOR"] = "codex"
             self.assertEqual(self.service(), "codex")
@@ -55,8 +54,8 @@ class ModelsTest(unittest.TestCase):
             for host in ("", "workbuddy"):
                 with patch.dict(os.environ, VMA_DIRECTOR=host), self.assertRaises(SelectionError) as stop:
                     self.service()
-                for offer in ("claude、codex、antigravity", "登录和额度没有核实", "models api", "models off", "由用户选"):
-                    self.assertIn(offer, str(stop.exception))
+                for offer in ("claude、codex、antigravity", "登录和额度没有核实", "models deepseek", "models api", "models off", "由用户选"):
+                    self.assertIn(offer, selection.explain(stop.exception))
 
     def test_another_service_sees_nothing_before_the_user_has_agreed(self):
         os.environ["CLAUDECODE"] = "1"
@@ -100,8 +99,9 @@ class ModelsTest(unittest.TestCase):
         for _ in range(2):
             with self.assertRaisesRegex(SelectionError, "请用户本人打开"):
                 models.choose(self.folder, "api")
-        self.assertEqual(page.read_text(encoding="utf-8"), "OTHER=1\n\n" + models.BLANK)
-        filled = models.BLANK.replace("URL=", f"URL={ADDRESS}").replace("MODEL=", "MODEL=seer").replace("KEY=", "KEY='sec$ret'")
+        blank = models.BLANKS["api"][1]
+        self.assertEqual(page.read_text(encoding="utf-8"), "OTHER=1\n\n" + blank)
+        filled = blank.replace("URL=", f"URL={ADDRESS}").replace("MODEL=", "MODEL=seer").replace("KEY=", "KEY='sec$ret'")
         page.write_text(filled + "DEEPSEEK_API_KEY=other-secret\n", encoding="utf-8-sig")  # as Notepad saves it
 
         with patch.dict(os.environ):
@@ -122,6 +122,9 @@ class ModelsTest(unittest.TestCase):
                 models.deny(self.folder, "api")
         self.assertEqual(page.read_text(encoding="utf-8-sig"), filled + "DEEPSEEK_API_KEY=other-secret\n")
 
+        with patch.dict(os.environ, VMA_CRITIC_URL=ADDRESS, VMA_CRITIC_MODEL="seer"):  # as DeepSeek Harness hands on what it read there
+            load_env(self.folder)
+            self.assertEqual(resolve(folder=self.folder).key, "sec$ret")
         with patch.dict(os.environ, VMA_CRITIC_URL="https://elsewhere.example.com/v1", VMA_CRITIC_MODEL="x"):
             load_env(self.folder)
             self.assertEqual(selection.parse("api").key, "")  # the key stays with its address
@@ -134,6 +137,39 @@ class ModelsTest(unittest.TestCase):
                 self.service("api")
             models.deny(self.folder, "api")
         self.assertEqual(selection.kept(self.folder), {"allowed": [], "critic": "auto"})
+
+    def test_in_deepseek_harness_the_key_is_all_that_is_missing(self):
+        page, url = self.folder / ".env", "https://api.deepseek.com/chat/completions"
+        os.environ["DSH_SESSION_ID"] = "1"
+        with self.assertRaisesRegex(SelectionError, "自己的密钥，还没有填.*models deepseek"):
+            self.service()
+        said = io.StringIO()
+        with redirect_stdout(said):
+            models.describe(models.look(self.folder))
+        self.assertIn("导演　deepseek", said.getvalue())
+        for _ in range(2):
+            with self.assertRaisesRegex(SelectionError, "请用户本人打开 .*，填好 DeepSeek 的密钥"):
+                models.choose(self.folder, "deepseek")
+        self.assertEqual(page.read_text(encoding="utf-8"), models.BLANKS["deepseek"][1])
+        page.write_text("DEEPSEEK_API_KEY=ds-secret\n", encoding="utf-8")
+        with patch.dict(os.environ, DEEPSEEK_API_KEY="for-other-things"):
+            load_env(self.folder)
+            choice = resolve(folder=self.folder)  # nothing had to be chosen
+            self.assertEqual((choice.service, choice.spec, choice.url, choice.key), ("deepseek", "deepseek:deepseek-flash", url, "ds-secret"))
+            self.assertEqual(resolve(choice.record()["asked"], folder=self.folder), choice)  # a discussion finds them again
+            self.assertNotIn("ds-secret", json.dumps(models.look(self.folder)))
+            del os.environ["DSH_SESSION_ID"]
+            os.environ["CLAUDECODE"] = "1"
+            self.assertEqual((self.service(), self.service("deepseek")), ("claude", "deepseek"))  # the key was put there for this
+        with patch.dict(os.environ, VMA_CRITIC_URL=url, VMA_CRITIC_MODEL="deepseek-flash", VMA_CRITIC_API_KEY="three-lines"):
+            self.assertEqual((self.service("api"), resolve("deepseek", folder=self.folder).key), ("deepseek", "three-lines"))
+
+        page.unlink()  # a key that lies in the environment for other things is no consent
+        with patch.dict(os.environ, CLAUDECODE="1", DSH_SESSION_ID="", DEEPSEEK_API_KEY="for-other-things"):
+            with self.assertRaisesRegex(SelectionError, "还没有同意让 deepseek .*\n.*models allow deepseek，"):
+                self.service("deepseek")
+            models.allow(self.folder, "deepseek")
+            self.assertEqual(self.service("deepseek"), "deepseek")
 
     def test_an_older_python_is_told_what_it_lacks_only_when_there_is_something_to_read(self):
         with patch.dict(sys.modules, dotenv=None):

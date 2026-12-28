@@ -73,6 +73,10 @@ class FolderTest(unittest.TestCase):
                 ours(ROOT)
         self.assertEqual({p: p.read_bytes() for p in ROOT.iterdir() if p.is_file()}, before)
 
+    def test_the_agent_that_installs_it_is_told_what_there_is_to_connect(self):
+        for name in re.findall(r"AGENTS\.md|\.agents/skills/|\.mcp\.json", studio.CONNECT):
+            self.assertTrue(any(target.startswith(name) for target in studio.FILES), name)
+
     def test_the_nearest_prepared_folder_counts(self):
         studio.init(self.folder)
         inner = self.folder / "films/a"

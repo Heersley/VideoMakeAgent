@@ -4,12 +4,13 @@ One notation everywhere, a service and, where one is meant, a model of it:
 
     auto                                      the Director's own service
     claude   codex   antigravity              a subscription. claude:opus names a model
-    api                                       the user's own vision model. Its address, name and key stand in .env
+    deepseek                                  the user's own key for DeepSeek, which stands in .env
+    api                                       any other vision model of the user's. Its address, name and key stand in .env
     langchain:google_genai:gemini-4-carbon    any provider that LangChain knows. Its key stands in .env as well
     off                                       no independent review for now
 
 The boundary is who gets to see the films. A service other than the Director's own does so only after the user has agreed, once for
-each folder of works. A key that they have put into .env says the same. Within that, who reviews what is for the user and the Director
+each folder of works. A key that they have put into its .env says the same. Within that, who reviews what is for the user and the Director
 to decide. Nothing here starts a program, signs in or spends anything, and when a choice fails, nothing else is tried in its place.
 """
 
@@ -24,12 +25,10 @@ from critic import antigravity_isolated, claude_isolated, codex_isolated
 from critic.codex_isolated import NoAnswer
 from tools.locate import PROJECT, command
 
-# A subscription: the backend that uses it, and what its host sets for every command that the Director runs.
-HOSTS = {
-    "claude": (claude_isolated, "CLAUDECODE"),
-    "codex": (codex_isolated, "CODEX_THREAD_ID"),
-    "antigravity": (antigravity_isolated, "ANTIGRAVITY_AGENT"),
-}
+PROGRAMS = {"claude": claude_isolated, "codex": codex_isolated, "antigravity": antigravity_isolated}  # subscriptions, each through its own
+KEYED = {"deepseek": ("https://api.deepseek.com/chat/completions", "deepseek-flash", "DEEPSEEK_API_KEY")}  # only the key is missing
+# What a host sets for every command that the Director runs. DeepSeek Harness has no other service than the user's key.
+MARKS = {"claude": "CLAUDECODE", "codex": "CODEX_THREAD_ID", "antigravity": "ANTIGRAVITY_AGENT", "deepseek": "DSH_SESSION_ID"}
 API = ("VMA_CRITIC_URL", "VMA_CRITIC_MODEL", "VMA_CRITIC_API_KEY")
 KEPT = ".local/models.json"
 MODELS = command("models", "studio models")
@@ -39,15 +38,19 @@ class SelectionError(RuntimeError):
     """The user has something to decide first. Nothing was sent to anybody."""
 
 
+class Undecided(SelectionError):
+    """Nobody can review as things stand. The user picks somebody, see choices()."""
+
+
 def env(name):
     return os.getenv(name, "").strip()
 
 
-def load_env(folder=PROJECT):
-    """The user's own settings and keys, from .env in the folder of works. What the environment has already counts more."""
+def written(folder=PROJECT):
+    """The user's own settings and keys, from .env in the folder of works."""
     path = folder / ".env"
     if not path.is_file():
-        return
+        return {}
     try:
         from dotenv import dotenv_values
     except ImportError:  # a Python from before this was needed
@@ -56,11 +59,18 @@ def load_env(folder=PROJECT):
         values = dotenv_values(path, interpolate=False, encoding="utf-8-sig")  # Notepad may put a mark in front
     except UnicodeDecodeError:  # PowerShell's > writes UTF-16
         raise SelectionError(f"{path} 要存成 UTF-8，现在的编码读不了。") from None
-    if env(API[0]):  # these belong together: a key must never go to another address
+    return {name: value.strip() for name, value in values.items() if value and value.strip()}
+
+
+def load_env(folder=PROJECT):
+    """What the user has written there, for this process. What the environment has already counts more."""
+    values = written(folder)
+    # These belong together: a key must never go to another address. DeepSeek Harness reads the same file and hands on all but the key.
+    if env(API[0]) not in ("", values.get(API[0])):
         values = {name: value for name, value in values.items() if name not in API}
+    here = {key for *_, key in KEYED.values()}  # such a key may also lie around for other things. The one of this folder comes first
     for name, value in values.items():
-        if value:
-            os.environ.setdefault(name, value)
+        os.environ[name] = value if name in here else os.environ.get(name) or value
 
 
 def kept(folder=PROJECT):
@@ -79,7 +89,7 @@ def director():
     """The Director's own service, in the same notation. Empty when its host does not say, or when one host runs inside another."""
     if name := env("VMA_DIRECTOR"):
         return name
-    marks = [name for name, (_, mark) in HOSTS.items() if env(mark)]
+    marks = [name for name, mark in MARKS.items() if env(mark)]
     return marks[0] if len(marks) == 1 else ""
 
 
@@ -91,17 +101,20 @@ class Choice:
     key: str = field(default="", repr=False)
 
     @property
+    def name(self):
+        return next((name for name, (url, *_) in KEYED.items() if url == self.url), self.backend.removesuffix("_isolated"))
+
+    @property
     def spec(self):
         """As the user would write it."""
-        name = self.backend.removesuffix("_isolated")
-        return f"{name}:{self.model}" if self.model else name
+        return f"{self.name}:{self.model}" if self.model else self.name
 
     @property
     def service(self):
         """Who receives the films. This is what the user agrees to."""
-        if self.backend == "api":
+        if self.name == "api":
             return f"api@{self.url}"
-        return ":".join(self.spec.split(":")[:2 if self.backend == "langchain" else 1])
+        return ":".join(self.spec.split(":")[:2 if self.name == "langchain" else 1])
 
     def record(self, actual=None):
         """For our own files. The Critic is never told who it is."""
@@ -129,8 +142,11 @@ def _url(address):
 def parse(spec):
     """A choice as it is written. What it leaves open comes from the environment."""
     name, _, model = spec.partition(":")
-    if name in HOSTS:
+    if name in PROGRAMS:
         return Choice(f"{name}_isolated", _model(model or env(f"VMA_CRITIC_{name.upper()}_MODEL")))
+    if name in KEYED:
+        url, usual, key = KEYED[name]
+        return Choice("api", _model(model or usual), url, env(key) or (env(API[2]) if env(API[0]) == url else ""))
     if name == "api":
         url, model = env(API[0]), model or env(API[1])
         if not url or not model:
@@ -138,7 +154,7 @@ def parse(spec):
         return Choice("api", _model(model), _url(url), env(API[2]))
     if name == "langchain" and ":" in model.strip(":"):
         return Choice("langchain", _model(model))
-    raise SelectionError(f"不认识“{spec}”。可以写 auto、off、claude、codex、antigravity、api 或 langchain:提供方:模型。前面几家后面可以加 :模型名。")
+    raise SelectionError(f"不认识“{spec}”。可以写 auto、off、claude、codex、antigravity、deepseek、api 或 langchain:提供方:模型。前面几家后面可以加 :模型名。")
 
 
 def pair():
@@ -154,7 +170,7 @@ def resolve(spec=None, *, model=None, folder=PROJECT):
     if model is not None:
         return Choice("injected", type(model).__name__)
     if spec is None and (backend := env("VMA_CRITIC_BACKEND")):  # written into the environment by the user, so agreed to
-        named = {**{f"{name}_isolated": name for name in HOSTS}, "api": "api", "langchain": f"langchain:{env(API[1])}"}
+        named = {**{f"{name}_isolated": name for name in PROGRAMS}, "api": "api", "langchain": f"langchain:{env(API[1])}"}
         if backend not in named:
             raise SelectionError(f"VMA_CRITIC_BACKEND 不能写 {backend}。可以写 {'、'.join(named)}，或者不设。")
         return parse(named[backend])
@@ -165,8 +181,11 @@ def resolve(spec=None, *, model=None, folder=PROJECT):
     own = pair()
     choice = own if spec == "auto" else parse(spec)
     if choice is None:
-        raise SelectionError(f"没有认出这个 Agent 自带的独立审片。创作不受影响，要审片就得另选一家。\n{choices()}")
-    if not choice.key and choice.service not in {own and own.service, *data.get("allowed", [])}:
+        raise Undecided("这个 Agent 没有自带独立审片，要请用户选一家来审。创作不受影响。")
+    if choice.name in KEYED and not choice.key:
+        raise Undecided(f"请 {choice.name} 审片要用用户自己的密钥，还没有填。运行 {MODELS} {choice.name}，它会备好 .env，请用户自己填上。")
+    by_hand = choice.key and choice.key in (env(API[2]), *written(folder).values())  # a key kept for other things is no consent
+    if not by_hand and choice.service not in {own and own.service, *data.get("allowed", [])}:
         raise SelectionError(
             f"用户还没有同意让 {choice.service} 看这个文件夹里的片子，先停在这里。它会收到送审的画面和声音、评语和讨论，用的是它那边的额度。\n"
             f"请先告诉用户。同意的话，运行 {MODELS} allow {choice.service.partition('@')[0]}，再重来一次。")
@@ -176,9 +195,9 @@ def resolve(spec=None, *, model=None, folder=PROJECT):
 def programs():
     """Each subscription, with what keeps it from starting here or None. Whether it is signed in and has quota left shows only in use."""
     state = {}
-    for name, (backend, _) in HOSTS.items():
+    for name, program in PROGRAMS.items():
         try:
-            backend.settings()
+            program.settings()
         except RuntimeError as exc:
             state[name] = str(exc)
         else:
@@ -188,7 +207,7 @@ def programs():
 
 def explain(error):
     """What the Agent reads when a review or a turn did not come about."""
-    return f"{error}\n{choices()}" if isinstance(error, NoAnswer) else str(error)
+    return f"{error}\n{choices()}" if isinstance(error, (NoAnswer, Undecided)) else str(error)
 
 
 def choices():
@@ -196,5 +215,5 @@ def choices():
     here = "、".join(name for name, trouble in programs().items() if not trouble)
     return ("请把这几条告诉用户，由用户选，不会自动换成别家：\n"
             f"- 用已有的订阅：{f'这台电脑上装了 {here}，登录和额度没有核实' if here else '这台电脑上没有找到 claude、codex 或 agy'}\n"
-            f"- 用自己的视觉模型 API：运行 {MODELS} api，它会备好 .env，地址和密钥由用户自己填\n"
+            f"- 用自己的密钥：DeepSeek 运行 {MODELS} deepseek，别的视觉模型运行 {MODELS} api，都会备好 .env，由用户自己填\n"
             f"- 暂时不做独立审片：运行 {MODELS} off")

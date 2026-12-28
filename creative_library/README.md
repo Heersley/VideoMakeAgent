@@ -41,13 +41,15 @@ Windows 上需要能找到配套的 FFmpeg 和 FFprobe。电脑里有多套时�
 
 ## 命令行
 
-给人和脚本用，也管写入。只需要 Python 3.12 和 FFmpeg，在仓库根目录运行。装到自己的文件夹里以后，`python -m creative_library` 写成 `videomakeagent library`。想让 `search` 也按意思找，要先[装一次小模型](#按意思找)。
+给人和脚本用，也给没有那三个工具的 Agent 宿主用，还管写入。只需要 Python 3.12 和 FFmpeg，在仓库根目录运行。装到自己的文件夹里以后，`python -m creative_library` 写成 `videomakeagent library`。想让 `search` 也按意思找，要先[装一次小模型](#按意思找)。
 
 ```powershell
 python -m creative_library rules                      # 只显示底线和适用范围
 python -m creative_library search 水面 倒影           # 影片、镜头、画面上的字、偏好和经验一起查，先按字面，再按意思
 python -m creative_library open 3                     # 打开一部：全片画面，以及哪一段有什么
 python -m creative_library view 3 1:41-1:52 --clip    # 看任意一段，--clip 另给带声音的片段
+python -m creative_library view Film/样片.mp4 0:10-0:15  # 没有入库的影片，写它的路径
+python -m creative_library listen Film/样片.mp4       # 每一小段的响度、峰值和断音
 python -m creative_library add 影片 --title 片名 --about "一句话" --origin "作者，链接，授权"
 python -m creative_library describe 3 "1:41-1:52 高尔顿板，落珠〔随机累积成形〕"
 python -m creative_library note 底线 "数字 0 中间不能有点。" --source "用户原话，日期"

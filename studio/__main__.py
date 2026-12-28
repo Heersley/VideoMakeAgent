@@ -1,6 +1,6 @@
 """VideoMakeAgent in a folder of your own.
 
-    videomakeagent init [FOLDER]      prepare a folder for films: the guide, the tools and the prompts of three agent hosts
+    videomakeagent init [FOLDER]      prepare a folder for films: the guide, the skills and the tools, for any agent host
     videomakeagent remove [FOLDER]    take these files out again. Films, library and reviews stay
     videomakeagent library ...        films to learn from, the user's wishes, experience
     videomakeagent models ...         who directs, who reviews, and how to change it
@@ -44,6 +44,15 @@ FILES = {
     ".agents/hooks.json": "studio/files/antigravity-hooks.json",
     ".agents/mcp_config.json": "studio/files/mcp.json",
 }
+
+
+# Every host has places of its own for these things, and the Agent that installs this knows its host best. So it is told what there is.
+CONNECT = """\
+给正在安装它的 Agent：
+- 导演的指引在 AGENTS.md，两个 Skill 在 .agents/skills/，工具服务用 `videomakeagent mcp` 启动，写法见 .mcp.json。
+- 你的宿主会自己读这几处，就不用管。不会的话，照它的规矩接过去，例如放一个指向 AGENTS.md 的指引文件。改动文件夹以外的设置，先问用户。
+- 没有工具服务、没有 Skill 也能用：命令有同样的本事，Skill 就是可以直接读的文件。
+- 接好以后告诉用户：在这个文件夹里新开一个对话，说想拍什么就行。谁来审片，随时说一声就换。"""
 
 
 def _read(path):
@@ -119,7 +128,7 @@ def _tell_init(folder):
         describe(look(folder))
     except SelectionError as exc:
         print(exc)
-    print("\n在这个文件夹里重新打开对话，宿主会问要不要启用工具，同意后就可以说想做什么片子了。谁来审片，随时可以说一声就换。")
+    print("\n" + CONNECT)
 
 
 def _tell_remove(folder):
