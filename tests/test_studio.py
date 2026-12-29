@@ -136,6 +136,19 @@ class InstalledTest(unittest.TestCase):
         self.assertFalse((self.folder.parent / ".local").exists())
         self.assertIn("什么都没有动", self.call("remove", at=self.folder.parent, code=1))
 
+    def test_init_and_models_never_echo_a_rejected_api_url(self):
+        bad = dict(VMA_DIRECTOR="codex", VMA_CRITIC_BACKEND="api", VMA_CRITIC_MODEL="vision",
+                   VMA_CRITIC_URL="https://example.com/v1?token=private-value")
+        for args in (("init", str(self.folder)), ("models",), ("models", "--json")):
+            with self.subTest(args):
+                output = self.call(*args, **bad)
+                self.assertNotIn("private-value", output)
+                self.assertIn("VMA_CRITIC_URL", output)
+                if "--json" in args:
+                    status = json.loads(output)
+                    self.assertIsNone(status["api"])
+                    self.assertIsNone(status["critic"])
+
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("git"), "requires FFmpeg and Git")
     def test_the_library_grows_where_the_works_are(self):
         film = self.folder / "Film/12.23/片名_V1/a.mp4"

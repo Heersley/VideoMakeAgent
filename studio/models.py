@@ -19,7 +19,7 @@ import shutil
 import subprocess
 import sys
 
-from critic.selection import API, KEPT, KEYED, MODELS, PROGRAMS, SelectionError, director, env, kept, load_env, pair, parse, programs, resolve
+from critic.selection import API, KEPT, KEYED, MODELS, PROGRAMS, SelectionError, api_url, director, env, kept, load_env, pair, parse, programs, resolve
 from tools.locate import PROJECT
 
 # What the user fills in, and how it is asked for. It ends up in a file of theirs that nothing here reads aloud or writes to again.
@@ -43,7 +43,11 @@ def look(folder=PROJECT):
     data, own = kept(folder), pair()
     said = {"director": director() or None, "critic": None, "chosen": data.get("critic", "auto"), "problem": None,
             "allowed": list(dict.fromkeys([*([own.service] if own else []), *data.get("allowed", [])])), "programs": programs(),
-            "keys": [name for name in KEYED if parse(name).key], "api": env(API[0]) or None}
+            "keys": [name for name in KEYED if parse(name).key], "api": None}
+    try:
+        said["api"] = api_url()
+    except SelectionError as exc:
+        said["api_problem"] = str(exc)
     if env("VMA_CRITIC_BACKEND"):
         said["chosen"] = "environment"
     try:
@@ -62,14 +66,14 @@ def describe(said):
         print(f"审片　{' · '.join(filter(None, said['critic'].values()))}（{why}）")
     else:
         print(f"审片　{'用户关掉了' if said['chosen'] == 'off' else '还没有选'}")
-    if said["problem"]:
+    if said["problem"] and said["problem"] != said.get("api_problem"):
         print(said["problem"])
     print("\n可以换成（由用户选，不会自动换）")
     for name, trouble in said["programs"].items():
         print(f"  {name}　{trouble or '装了，登录和额度没有核实'}{'' if trouble or name in said['allowed'] else '，要用户先同意'}")
     for name in KEYED:
         print(f"  {name}　{'填好了密钥' if name in said['keys'] else f'要用户自己的密钥，还没有填。运行 {MODELS} {name}'}")
-    print(f"  api　{said['api'] or f'用户自己的别的视觉模型，还没有接。运行 {MODELS} api'}")
+    print(f"  api　{said['api'] or said.get('api_problem') or f'用户自己的别的视觉模型，还没有接。运行 {MODELS} api'}")
     print("  off　暂时不做独立审片")
 
 

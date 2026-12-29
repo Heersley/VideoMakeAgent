@@ -195,6 +195,20 @@ class ModelsTest(unittest.TestCase):
                 selection.parse(spec)
         self.assertEqual(selection.parse("langchain:google_genai:gemini-4").service, "langchain:google_genai")
 
+    def test_invalid_api_addresses_stay_out_of_status_even_when_using_a_subscription(self):
+        for address in ("https://name:secret@example.com/v1", "https://example.com/v1?key=secret",
+                        "https://example.com/v1#secret", "https://example.com:secret/v1", "http://secret.example.com/v1"):
+            with self.subTest(address), patch.dict(os.environ, CLAUDECODE="1", VMA_CRITIC_URL=address):
+                status = models.look(self.folder)
+                self.assertIsNone(status["api"])
+                self.assertEqual(status["critic"]["service"], "claude")
+                self.assertIsNone(status["problem"])
+                with redirect_stdout(io.StringIO()) as output:
+                    models.describe(status)
+                for text in (output.getvalue(), json.dumps(status)):
+                    self.assertNotIn("secret", text)
+                    self.assertIn("VMA_CRITIC_URL", text)
+
     def test_a_file_that_cannot_be_read_stops_instead_of_falling_back(self):
         os.environ["CLAUDECODE"] = "1"
         page = self.folder / selection.KEPT

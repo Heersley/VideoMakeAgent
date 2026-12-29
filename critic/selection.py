@@ -127,8 +127,11 @@ def _model(name):
     return name
 
 
-def _url(address):
-    """It is shown to the user and recorded, so nothing secret may be part of it."""
+def api_url():
+    """Validate the configured endpoint before using, displaying or recording it."""
+    address = env(API[0])
+    if not address:
+        return None
     try:
         url = urlsplit(address)
         local = url.scheme == "http" and url.hostname in ("localhost", "127.0.0.1", "::1")
@@ -148,10 +151,10 @@ def parse(spec):
         url, usual, key = KEYED[name]
         return Choice("api", _model(model or usual), url, env(key) or (env(API[2]) if env(API[0]) == url else ""))
     if name == "api":
-        url, model = env(API[0]), model or env(API[1])
+        url, model = api_url(), model or env(API[1])
         if not url or not model:
             raise SelectionError(f"还没有接上自己的 API，缺少 {API[0]} 或 {API[1]}。运行 {MODELS} api，它会备好 .env，请用户填上地址、模型名和密钥。")
-        return Choice("api", _model(model), _url(url), env(API[2]))
+        return Choice("api", _model(model), url, env(API[2]))
     if name == "langchain" and ":" in model.strip(":"):
         return Choice("langchain", _model(model))
     raise SelectionError(f"不认识“{spec}”。可以写 auto、off、claude、codex、antigravity、deepseek、api 或 langchain:提供方:模型。前面几家后面可以加 :模型名。")

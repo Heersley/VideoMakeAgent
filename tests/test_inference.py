@@ -10,7 +10,7 @@ import threading
 import tomllib
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from unittest.mock import patch
 
 HAS_CHAIN = importlib.util.find_spec("langchain") is not None
@@ -31,6 +31,7 @@ if HAS_CHAIN:
     from critic.inference import InferenceModel, settings
     from critic.references import looked_at, screening_tools, shelf
     from critic.screening import Film, media_tools
+    from critic.selection import SelectionError
     from experiments.critic_005.run import render
     from experiments.critic_007.calibration import render as render_av
     from experiments.critic_007.run import screen
@@ -77,6 +78,17 @@ class Endpoint(BaseHTTPRequestHandler):
 
 @unittest.skipUnless(HAS_CHAIN, "requires LangChain")
 class InferenceTest(unittest.TestCase):
+    def endpoint(self):
+        server = HTTPServer(("127.0.0.1", 0), Endpoint)
+        server.requests = []
+        server.answers = []
+        self.addCleanup(server.server_close)
+        thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        return server
+
     def setUp(self):
         Path(".local/tmp").mkdir(parents=True, exist_ok=True)
         tmp = tempfile.TemporaryDirectory(dir=".local/tmp")
@@ -85,19 +97,11 @@ class InferenceTest(unittest.TestCase):
         self.video = self.root / "media/clip.mp4"
         self.drawn = self.video.with_name("drawn.json")
         render(self.video.parent, False, ImageFont.load_default(size=32))
-        server = HTTPServer(("127.0.0.1", 0), Endpoint)
-        server.requests = []
-        server.answers = []
-        self.server = server
-        self.addCleanup(server.server_close)
-        thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
-        thread.start()
-        self.addCleanup(thread.join)
-        self.addCleanup(server.shutdown)
+        self.server = self.endpoint()
         env = patch.dict(
             os.environ,
             VMA_CRITIC_BACKEND="api",
-            VMA_CRITIC_URL=f"http://127.0.0.1:{server.server_port}/v1/chat/completions",
+            VMA_CRITIC_URL=f"http://127.0.0.1:{self.server.server_port}/v1/chat/completions",
             VMA_CRITIC_MODEL="loopback",
             VMA_CRITIC_API_KEY="test-only-secret",
         )
@@ -184,6 +188,43 @@ class InferenceTest(unittest.TestCase):
         self.assertIn("director answer", json.dumps(self.server.requests[-1]))
         self.assertNotIn("director answer", json.dumps(self.server.requests[0]))
 
+    def test_changing_api_address_never_moves_an_existing_discussion_implicitly(self):
+        self.enterContext(patch("critic.selection.written", return_value={}))
+        self.enterContext(patch("critic.selection.kept", return_value={}))
+        self.enterContext(patch("critic.dialogue.kept", return_value={}))
+        folder = self.root / "discussion"
+        self.respond(action="inspect_frame", args={"film": "A", "second": 1})
+        self.respond(final="first verdict")
+        screen(self.root, self.video, self.drawn)
+        other = self.endpoint()
+        other.answers = [{"content": '{"final":"second reply"}'}, {"content": '{"final":"more"}'}]
+        url = f"http://127.0.0.1:{other.server_port}/v1/chat/completions"
+        new = dict(VMA_CRITIC_URL=url, VMA_CRITIC_MODEL="new-model", VMA_CRITIC_API_KEY="new-test-key")
+
+        # Both endpoints are configured with their own key. Neither may get a turn by accident.
+        for backend in ("", "api"):
+            with patch.dict(os.environ, VMA_CRITIC_BACKEND=backend, **new):
+                with self.assertRaisesRegex(SelectionError, "--critic api"):
+                    discuss(folder, "not sent")
+                self.assertEqual(history(folder), [])
+                self.assertEqual(other.requests, [])
+        self.assertEqual(len(self.server.requests), 2)
+        self.respond(final="first reply")
+        self.assertEqual(discuss(folder, "old question")["critic"], "first reply")
+        with patch.dict(os.environ, VMA_CRITIC_BACKEND="", **new):
+            self.assertEqual(discuss(folder, "transfer", critic="api")["critic"], "second reply")
+            self.assertEqual(discuss(folder, "continue")["critic"], "more")
+        self.assertEqual([req["model"] for req in other.requests], ["new-model", "new-model"])
+        self.assertIn("old question", str(other.requests[0]))
+        self.assertIn("first verdict", str(other.requests[0]))
+        self.assertNotIn("not sent", str(other.requests))
+        self.assertEqual(history(folder)[-1]["reviewer"]["service"], f"api@{url}")
+        with self.assertRaisesRegex(SelectionError, "--critic api"):
+            discuss(folder, "do not go back")
+        self.assertEqual(len(self.server.requests), 3)
+        self.assertEqual(len(history(folder)), 3)
+        self.assertEqual(read_review(folder), "first verdict")
+
     def test_read_only_then_critic_initiative_and_silence(self):
         folder = self.root / "discussion"
         self.respond(final="independent")
@@ -208,6 +249,22 @@ class InferenceTest(unittest.TestCase):
         latest = packet_from(self.server.requests[-1]["messages"][1]["content"])
         self.assertEqual(latest["history"][-2]["communication"], "pass")
         self.assertEqual(latest["history"][-2]["content"], [""])
+
+    def test_an_escaped_project_path_stops_before_the_discussion_is_sent(self):
+        self.respond(final="sealed")
+        screen(self.root, self.video, self.drawn)
+        folder = self.root / "discussion"
+        project = PureWindowsPath("D:/作品/试映")
+        self.respond(final="received")
+        with patch.object(cli, "OURS", {project}):
+            message = json.dumps({"file": str(project / "clip.mp4")})
+            with self.assertRaises(cli.IsolationViolation):
+                discuss(folder, message)
+            self.assertEqual(len(self.server.requests), 1)
+            self.assertEqual(history(folder), [])
+            self.assertEqual(discuss(folder, "请再看一遍试映片")["critic"], "received")
+        self.assertEqual(len(self.server.requests), 2)
+        self.assertEqual(read_review(folder), "sealed")
 
     def test_first_review_cannot_contact_or_pass(self):
         for i, attempt in enumerate(
@@ -489,6 +546,20 @@ class CodexHomeTest(unittest.TestCase):
         for path in (str(cli.REPO), cli.REPO.as_posix().upper(), json.dumps(str(cli.REPO))):
             with self.assertRaises(cli.IsolationViolation):
                 cli._check_prompt("protocol\n" + json.dumps({"history": [{"role": "tool", "content": [path]}]}))
+
+    def test_unicode_paths_in_raw_and_nested_tool_results(self):
+        # Exercise both roots even on a machine where the checkout has an ASCII name.
+        program = PurePosixPath("/opt/工具/放映")
+        project = PureWindowsPath("D:/Users/User/作品 𠮷/试映")
+        with patch.object(cli, "OURS", {program, project}):
+            for root in (program, project):
+                for path in (str(root), root.as_posix().upper()):
+                    content = path + "/clip.mp4"
+                    for depth in range(4):
+                        with self.subTest(path=path, depth=depth), self.assertRaises(cli.IsolationViolation):
+                            cli._check_prompt("protocol\n" + content)
+                        content = json.dumps({"content": content})
+            cli._check_prompt(r"普通字幕：放映、试映。D:\Users\User\其他作品\u123 \uZZZZ")
 
     def test_a_missing_program_or_login_stops(self):
         self.which.return_value = None

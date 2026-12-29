@@ -86,12 +86,23 @@ def _speaker(folder):
 def _critic(folder, critic, model):
     """The discussion goes on with whoever spoke last. Somebody else joins in only when asked for by name."""
     last = _speaker(folder)
-    if critic or model is not None or not last or last["service"] == "injected" or env("VMA_CRITIC_BACKEND") or kept().get("critic") == "off":
+    if critic or model is not None or not last or last["service"] == "injected":
         return resolve(critic, model=model)
-    try:
-        return resolve(last["asked"])
-    except SelectionError as exc:
-        raise SelectionError(f"{exc}\n这场评审上一次说话的是 {last['service']}。也可以换一位接着聊，例如加 --critic auto，它看得到首评和之前的讨论。") from None
+    if env("VMA_CRITIC_BACKEND") or kept().get("critic") == "off":
+        choice = resolve()
+    else:
+        try:
+            choice = resolve(last["asked"])
+        except SelectionError as exc:
+            raise SelectionError(f"{exc}\n这场评审上一次说话的是 {last['service']}。也可以换一位接着聊，例如加 --critic auto，它看得到首评和之前的讨论。") from None
+    # The same 'api:model' can resolve to a different endpoint after a configuration change.
+    if choice.service != last["service"]:
+        target = choice.name if choice.backend == "api" else choice.spec
+        raise SelectionError(
+            f"上次审片用的是 {last['service']}，当前配置指向 {choice.service}。已停止，未发送资料。\n"
+            f"恢复原配置即可继续。若要将首评、历史讨论和相关画面或声音交给新服务，请明确加 --critic {target}。"
+        )
+    return choice
 
 
 def read_review(folder):

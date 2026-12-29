@@ -148,10 +148,21 @@ def _environment(root, auth):
 
 
 def _check_prompt(prompt):
-    # Tool results can themselves be JSON encoded within a history string.
-    normalized = re.sub(r"[\\/]+", "/", prompt).casefold()
-    if any(folder.as_posix().casefold() in normalized for folder in OURS):
-        raise IsolationViolation("Repository path in Critic input")
+    def normalized(text):
+        return re.sub(r"[\\/]+", "/", text).casefold()
+
+    roots = [normalized(folder.as_posix()) for folder in OURS]
+    while True:
+        text = normalized(prompt)
+        if any(root in text for root in roots):
+            raise IsolationViolation("Repository path in Critic input")
+        if r"\u" not in prompt:
+            return
+        # A tool result can itself contain JSON. Unwrap backslashes and Unicode escapes
+        # one layer at a time, keeping surrogate pairs together and Windows names like \temp intact.
+        prompt, count = re.subn(r'(?:\\(?:\\|u[0-9a-fA-F]{4}))+', lambda m: json.loads(f'"{m[0]}"'), prompt)
+        if not count:
+            return
 
 
 def _unique_fields(pairs):
