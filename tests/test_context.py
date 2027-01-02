@@ -141,7 +141,7 @@ class ContextTest(unittest.TestCase):
         model = Recorder(responses=[edit("restore", 1), answer(**{"pass": True})])
         message_critic(self.folder, "again", model=model, limit=1)
         self.assertEqual(model.seen[-1][-1], seen[2][-1])
-        self.assertEqual(model.seen[-1][1]["available_actions"], ["message_director"])
+        self.assertEqual(model.seen[-1][1]["available_actions"], ["read_skill", "message_director"])
         self.assertEqual(model.seen[-1][1]["context"]["image_limit"], 6)
 
     def test_restore_across_providers_and_discussion_is_scoped(self):
@@ -226,8 +226,8 @@ class ContextTest(unittest.TestCase):
         self.assertIn("100%", str(model.seen[1]))
         self.assertEqual(history(self.folder), [])
         other = Recorder(responses=[answer(**{"pass": True})])
-        message_critic(self.folder, "no tools", model=other, limit=0)
-        self.assertEqual(other.seen[0][1]["available_actions"], ["message_director"])
+        message_critic(self.folder, "no more looks", model=other, limit=0)
+        self.assertEqual(other.seen[0][1]["available_actions"], ["read_skill", "message_director"])
         self.assertNotIn("100%", str(other.seen))
 
     def test_other_review_of_same_video_cannot_resolve_previous_id(self):

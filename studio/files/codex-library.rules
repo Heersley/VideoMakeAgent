@@ -12,7 +12,7 @@ prefix_rule(pattern = ["videomakeagent", "python", "-m", "creative_library", "no
 prefix_rule(
     pattern = ["videomakeagent", "models", "allow"],
     decision = "prompt",
-    justification = "这一家会收到送审的画面和声音、评语和讨论，用的是它那边的额度。",
+    justification = "这一家会收到送审的委托原文、画面、声音、评语和讨论，用的是它那边的额度。",
     match = ["videomakeagent models allow codex"],
     not_match = ["videomakeagent models --json", "videomakeagent models auto"],
 )

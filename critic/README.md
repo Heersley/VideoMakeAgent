@@ -10,7 +10,7 @@ Critic 没有参与制作。它用全新的上下文看成片，写出第一份�
 
 ```powershell
 $batch = '.local/reviews/12.23/片名_V1'
-python -m experiments.critic_007.run $batch cut.mp4 drawn.json
+python -m experiments.critic_007.run $batch cut.mp4 drawn.json --brief "给小学生讲清楚为什么会有回声。"
 python -m critic.dialogue "$batch/discussion" --review
 ```
 
@@ -18,9 +18,29 @@ python -m critic.dialogue "$batch/discussion" --review
 
 影片要用恒定帧率，`drawn.json` 是同一次渲染[记下的画面文字](../docs/TEXT_REVIEW.md)。批次目录由命令创建，以后可以移动或改名，名字不会发给模型。评语在 `trial/raw.md`，看过什么在 `trial/result.json`，每次请求的原样在 `trial/calls/`。
 
-首评请 Critic 以独立影评人的身份，依据观看体验评价匿名作品。第一条消息只有任务、[创作原则](../docs/PRINCIPLES.md)、编号 A、片长和外部参考片的目录。原则和导演读的是同一页，原样带上，每场都一样。看什么、按什么顺序、看不看参考、何时结束，都由 Critic 决定。
+用 `--brief` 传用户对这部片子的创作要求原文，包括指定的受众和约束。没有委托时省略。原文单独交给 Critic，和布置审片的任务分开。作品归属、用户对成片的评价和导演的解读留在首评之外。
 
-由 Critic 自己判断作品适合谁。首评不提供额外的作者身份、用户立场、指定受众、原始委托或导演解释。片中本来就有的内容仍可看到。旧命令请去掉 `--audience`，需要核对受众时可在[讨论](#discussion)中提供原文。
+<a id="skills"></a>
+## 审片 Skill
+
+每场首评带上[创作原则](../docs/PRINCIPLES.md)和两份核心 Skill 的全文。
+
+- [整体审片](skills/review-film/SKILL.md)让 Critic 从委托出发，想象目标观众会得到什么，再和实际观看体验对照。
+- [创意与表现形式](skills/review-concept/SKILL.md)让 Critic 比较打磨现有方案和换个切入点的效果，判断哪些取舍影响整部作品。
+
+专项入口各有一个可以直接试的问题。Critic 自己决定要不要用 `read_skill` 展开全文。只有本场能接收声音时才提供声音专项。
+
+| 专项 | 用途 |
+|---|---|
+| [故事与叙事](skills/review-story/SKILL.md) | 从人物选择、铺垫和转折看故事是否动人 |
+| [知识传达](skills/review-explanation/SKILL.md) | 只凭片中的信息尝试解决一个新问题 |
+| [视觉与镜头](skills/review-visual/SKILL.md) | 追踪视线、空间和关键动作 |
+| [节奏与剪辑](skills/review-rhythm/SKILL.md) | 判断停顿、重复和段落长短的效果 |
+| [声音与视听关系](skills/review-sound/SKILL.md) | 结合实际听到的片段判断声画配合 |
+
+每个专项本场只展开一次，正文延续到讨论，保留全部看片次数。`trial/result.json` 的 `skills` 和 `--review` 列出首评收到的核心和专项 Skill。讨论中展开的专项随该轮消息保存。
+
+## 观察工具
 
 | 工具 | 用来做什么 |
 |---|---|
@@ -59,7 +79,7 @@ python -m experiments.critic_007.run --critic antigravity $batch cut.mp4 drawn.j
 
 前五种后面都可以加 `:模型名`。
 
-- **谁能看到片子**　导演自己这一家本来就看得到。别家要用户先同意，每个作品文件夹每家一次。命令是 `python -m studio models allow codex`，宿主会弹窗请用户本人确认，`deny` 收回。选择和同意记在 `.local/models.json`。这些命令不启动模型，不花额度。
+- **谁能看到片子**　选定的服务会收到送审的委托原文、画面、声音和评审对话。别家要用户先同意，每个作品文件夹每家一次。命令是 `python -m studio models allow codex`，宿主会弹窗请用户本人确认，`deny` 收回。选择和同意记在 `.local/models.json`。这些命令不启动模型，不花额度。
 - **自己的密钥**　写在作品文件夹的 `.env` 里，由用户自己填，填好就算同意。DeepSeek 只要一行 `DEEPSEEK_API_KEY=密钥`，`models deepseek` 会备好这个文件。别的视觉模型用 `models api`，要填三行。地址要写完整的 Chat Completions 网址，只有本机地址可以用 HTTP。密钥只发给它那一家，不进 Git 和评审记录，也不显示。
 
   ```bash
@@ -111,16 +131,15 @@ python -m experiments.critic_007.run --critic antigravity $batch cut.mp4 drawn.j
 - 当前最多看得到 60 张图、65536 个观察字符和 30 秒音视频，用 `VMA_CRITIC_IMAGES`、`VMA_CRITIC_TEXT`、`VMA_CRITIC_SECONDS` 调整。超过时先折叠最早的未保留证据，编号还在，随时可以恢复。
 - 实在放不下时停止，已有的观察存进 `calls/interrupted-*.json`。
 
-[实验与取舍](../docs/CRITIC_CONTEXT.md)另有记录。
+读过的审片 Skill 随对话保留，不占观察证据的容量。
 
 <a id="discussion"></a>
 ## 首评后的讨论
 
-首评写完才能讨论，讨论不改写首评。Director 读完自己决定，可以到此为止。若要核对原始要求，可用同一个消息入口转交与作品有关的委托原文，标明出处，和自己的解释分开。Critic 可坚持原判断、修正、复看、提问或保持沉默。
+首评写完后，Director 自己决定是否讨论。Critic 可坚持原判断、修正、复看、提问或保持沉默。讨论另存，首评原文不变。
 
 ```powershell
 python -m critic.dialogue "$batch/discussion" --message-critic "想听听你对这个取舍的看法。"
-python -m critic.dialogue "$batch/discussion" --message-critic "委托原文「给竞赛选手讲一道题，画面里只出现棋子。」"
 python -m critic.dialogue "$batch/discussion" --invite     # 由 Critic 先选话题，也可以不说
 python -m critic.dialogue "$batch/discussion" --history
 ```

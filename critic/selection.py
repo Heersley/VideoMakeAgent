@@ -190,7 +190,7 @@ def resolve(spec=None, *, model=None, folder=PROJECT):
     by_hand = choice.key and choice.key in (env(API[2]), *written(folder).values())  # a key kept for other things is no consent
     if not by_hand and choice.service not in {own and own.service, *data.get("allowed", [])}:
         raise SelectionError(
-            f"用户还没有同意让 {choice.service} 看这个文件夹里的片子，先停在这里。它会收到送审的画面和声音、评语和讨论，用的是它那边的额度。\n"
+            f"用户还没有同意让 {choice.service} 看这个文件夹里的片子，先停在这里。它会收到送审的委托原文、画面、声音、评语和讨论，用的是它那边的额度。\n"
             f"请先告诉用户。同意的话，运行 {MODELS} allow {choice.service.partition('@')[0]}，再重来一次。")
     return choice
 

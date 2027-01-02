@@ -32,6 +32,7 @@ if HAS_CHAIN:
     from critic.references import looked_at, screening_tools, shelf
     from critic.screening import Film, media_tools
     from critic.selection import SelectionError
+    from critic.skills import CORE, SPECIALTIES
     from experiments.critic_005.run import render
     from experiments.critic_007.calibration import render as render_av
     from experiments.critic_007.run import screen
@@ -173,7 +174,7 @@ class InferenceTest(unittest.TestCase):
             data = packet_from(blocks)
             self.assertEqual(
                 set(data["available_actions"]),
-                {"inspect_clip", "inspect_frame", "find_screen_text"}
+                {"inspect_clip", "inspect_frame", "find_screen_text", "read_skill"}
                 | ({"manage_context"} if i else set())
                 | ({"message_director"} if i >= 3 else set()),
             )
@@ -346,20 +347,77 @@ class InferenceTest(unittest.TestCase):
                 self.assertIn(f"动作上限 {10 - i}。", packet["budget"])
                 names = set(packet["available_actions"])
                 self.assertEqual("message_director" in names, offset > 0)
-                self.assertEqual(bool(names - {"message_director"}), i < 10)
+                self.assertIn("read_skill", names)
+                self.assertEqual(bool(names - {"message_director", "read_skill"}), i < 10)
                 if offset == 0:
                     self.assertNotIn("explain", str(packet))
 
     def test_a_verdict_never_comes_before_the_looks_asked_for_with_it(self):
         look = {"action": "find_screen_text", "args": {"film": "A", "query": "%"}}
-        lines = [look, {"action": "delete_film", "args": {}}, {"final": "too early"}, look]
+        skill = {"action": "read_skill", "args": {"name": "review-visual"}}
+        lines = [look, {"action": "delete_film", "args": {}}, {"final": "too early"}, skill, skill, look]
         self.server.answers.append({"content": "\n".join(map(json.dumps, lines))})
         self.respond(final="seen both")
         screen(self.root, self.video, self.drawn)
         self.assertEqual((self.root / "trial/raw.md").read_text(encoding="utf-8"), "seen both")
         result = json.loads((self.root / "trial/result.json").read_bytes())
-        self.assertEqual([a["name"] for a in result["actions"]], ["find_screen_text"] * 2)
+        self.assertEqual([a["name"] for a in result["actions"]], ["find_screen_text", "read_skill", "find_screen_text"])
         self.assertEqual(len(self.server.requests), 2)
+
+    def test_core_before_the_first_look_and_specialties_on_demand(self):
+        self.respond(action="read_skill", args={"name": "review-explanation"})
+        self.respond(action="inspect_frame", args={"film": "A", "second": 1})
+        self.respond(final="first")
+        screen(self.root, self.video, self.drawn, brief="给初学者讲清回声。", library=self.shelf())
+        self.respond(action="read_skill", args={"name": "review-story"})
+        self.respond(**{"pass": True})
+        discuss(self.root / "discussion", "continue", limit=0)
+        first, read, look, resumed, other = self.states()
+        system = self.server.requests[0]["messages"][0]["content"]
+        self.assertEqual(list(CORE), ["review-film", "review-concept"])
+        self.assertEqual(first["history"][-1]["content"][3:5], list(CORE.values()))
+        for name, (question, body) in SPECIALTIES.items():
+            self.assertEqual(question in system, name != "review-sound")
+            self.assertNotIn(body, system)
+            self.assertNotIn(body, str(first))
+        self.assertEqual(read["history"][-1]["content"], [SPECIALTIES["review-explanation"][1]])
+        self.assertNotIn("evidence", read["history"][-1])
+        for key in ("budget", "reference_budget"):
+            self.assertEqual(first[key], read[key])
+        self.assertEqual(read["context"]["text_chars"], 0)
+        self.assertEqual(read["context"]["management_remaining"], 10)
+        self.assertEqual(system, self.server.requests[2]["messages"][0]["content"])
+        self.assertIn("evidence", look["history"][-1])
+        self.assertEqual(resumed["history"].count(read["history"][-1]), 1)
+        self.assertNotIn("review-explanation", resumed["context"]["unread_skills"])
+        self.assertEqual(other["history"][-1]["content"], [SPECIALTIES["review-story"][1]])
+        result = json.loads((self.root / "trial/result.json").read_bytes())
+        self.assertEqual(result["skills"], [*CORE, "review-explanation"])
+        self.assertEqual(read_review(self.root / "discussion"), "first")
+
+    def test_can_read_all_five_specialties_after_the_last_look_with_audio(self):
+        for _ in range(10):
+            self.respond(action="find_screen_text", args={"film": "A", "query": "%"})
+        for name in SPECIALTIES:
+            self.respond(action="read_skill", args={"name": name})
+        self.respond(final="done")
+        with patch.dict(os.environ, VMA_CRITIC_AUDIO="1"):
+            screen(self.root, self.video, self.drawn)
+        states = self.states()
+        self.assertIn(SPECIALTIES["review-sound"][0], self.server.requests[0]["messages"][0]["content"])
+        self.assertEqual(states[10]["available_actions"], ["read_skill"])
+        self.assertEqual(states[-1]["available_actions"], [])
+        self.assertEqual(states[-1]["context"]["text_chars"], states[10]["context"]["text_chars"])
+
+    def test_only_unread_and_available_specialties_can_be_requested(self):
+        self.respond(action="read_skill", args={"name": "review-story"})
+        self.respond(final="first")
+        screen(self.root, self.video, self.drawn)
+        for name in ("review-story", "review-sound", *CORE, "render-film", "../README.md"):
+            self.respond(action="read_skill", args={"name": name})
+            with self.assertRaisesRegex(ValueError, "Unavailable tool option"):
+                discuss(self.root / "discussion", "next")
+        self.assertEqual(history(self.root / "discussion"), [])
 
     def test_deny_tools_and_extra_arguments(self):
         for name in ["apply_patch", "shell", "spawn_agent", "functions.exec", "read_file"]:
@@ -485,7 +543,7 @@ class InferenceTest(unittest.TestCase):
         self.assertNotIn("search_reference", states[10]["available_actions"])
         self.assertEqual(states[11]["history"][-1]["content"], ["查参考片的次数用完了，这次没有返回内容。"])
         self.assertIn("100%", str(states[12]["history"][-1]))
-        self.assertEqual(states[21]["available_actions"], [])
+        self.assertEqual(states[21]["available_actions"], ["read_skill"])
 
     def test_a_film_can_be_out_of_looks_while_the_shelf_is_not(self):
         library = self.shelf()

@@ -52,7 +52,8 @@ def _describe(value):
 def signature(choice=None):
     choice = choice or resolve()
     backend, config = settings(choice)
-    sources = sorted((PROGRAM / "critic").glob("*.py"))
+    root = PROGRAM / "critic"
+    sources = sorted([*root.rglob("*.py"), *root.glob("skills/*/SKILL.md")])
     # A changed host, executable, login file, checkout or model must not reuse the context.
     data = [
         sys.executable,
@@ -64,7 +65,7 @@ def signature(choice=None):
         os.getenv("VMA_CRITIC_AUDIO"),
         os.getenv("VMA_CRITIC_VIDEO"),
         os.getenv("VMA_CRITIC_IDLE_SECONDS"),
-        [(p.name, p.stat().st_mtime_ns) for p in sources],
+        [(str(p.relative_to(root)), p.stat().st_mtime_ns) for p in sources],
     ]
     return json.dumps(data)
 

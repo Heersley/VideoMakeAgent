@@ -11,7 +11,7 @@ prefix_rule(
 prefix_rule(
     pattern = [["python", "python3", "py"], "-m", "studio", "models", "allow"],
     decision = "prompt",
-    justification = "这一家会收到送审的画面和声音、评语和讨论，用的是它那边的额度。",
+    justification = "这一家会收到送审的委托原文、画面、声音、评语和讨论，用的是它那边的额度。",
     match = ["python -m studio models allow codex"],
     not_match = ["python -m studio models --json", "python -m studio models auto"],
 )

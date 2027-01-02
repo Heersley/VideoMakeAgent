@@ -3,6 +3,7 @@
 import base64
 import json
 from contextlib import contextmanager
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,6 +25,7 @@ from critic.protocol import (
     DEFAULT_ACTION_BUDGET,
     DIALOGUE,
     MANAGE,
+    READ_SKILL,
     REFERENCES,
     about_reference,
     decode,
@@ -141,7 +143,7 @@ def prepare(messages, schemas, budget, discussion, protocol, memory, references=
     store = memory.archive if memory else None
     history, images = history_blocks(messages, store)
     start = max(i for i, item in enumerate(history) if item["role"] == "human")
-    calls = [c for h in history[start:] for c in h["calls"]]
+    calls = [c for h in history[start:] for c in h["calls"] if c["name"] != READ_SKILL]
     edits, elsewhere = sum(map(is_edit, calls)), sum(map(about_reference, calls))
     remaining, left = max(0, budget - len(calls) + edits + elsewhere), max(0, references - elsewhere)
     if edits > budget:
@@ -149,7 +151,7 @@ def prepare(messages, schemas, budget, discussion, protocol, memory, references=
     system = role + "\n" + protocol(remaining)
     status = None
     media = []
-    actions = list(schemas) if remaining or left else []
+    actions = [s for s in schemas if remaining or left or s["name"] == READ_SKILL]
     if not left:
         actions = [s for s in actions if s["name"] not in REFERENCES]
     if memory:
@@ -164,6 +166,15 @@ def prepare(messages, schemas, budget, discussion, protocol, memory, references=
         status = window.status(budget - edits)
         if not window.original:
             actions = [s for s in actions if s["name"] != MANAGE]
+        if window.skills:
+            # Narrow validation without changing the cached system prompt.
+            skill = deepcopy(next(s for s in actions if s["name"] == READ_SKILL))
+            names = skill["parameters"]["properties"]["name"]
+            names["enum"] = [n for n in names["enum"] if n not in window.skills]
+            status["unread_skills"] = names["enum"]
+            actions = [s for s in actions if s["name"] != READ_SKILL]
+            if names["enum"]:
+                actions.append(skill)
         system += "\n相同编号的附图对应同一张图片，可在不同时间出现。"
         system += "\n工具定义 " + encode([*schemas, *([CONTACT] if discussion else [])])
     if discussion:

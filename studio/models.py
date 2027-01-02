@@ -158,7 +158,7 @@ def main():
         if args.what == "allow":
             service = allow(PROJECT, args.service)
             who = f"{service}:模型名" if args.service == service and ":" in service else args.service  # LangChain needs one
-            print(f"记下了：用户同意让 {service} 看这个文件夹里送审的片子、评语和讨论。\n"
+            print(f"记下了：用户同意让 {service} 看这个文件夹里送审的委托原文、片子、评语和讨论。\n"
                   f"以后都让它审，运行 {MODELS} {who}。只这一次，在首评或讨论的命令里加 --critic {who}。")
             return
         if args.what == "deny":

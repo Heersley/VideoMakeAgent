@@ -12,6 +12,7 @@ from langchain.agents.middleware import ToolCallLimitMiddleware
 from langchain_core.messages import HumanMessage
 
 from critic.protocol import DEFAULT_ACTION_BUDGET, OBSERVATIONS, ROLE
+from critic.skills import SPECIALTIES, skill_tool
 from tools.render_text import make_screen_lookup
 
 _media = WeakKeyDictionary()
@@ -97,8 +98,8 @@ def run_turn(model, messages, tools, *, limit, role):
         if model.action_budget != limit:
             raise ValueError("Mismatched observation budget")
         tools = [model.context.archive.capture(model.context.counted(tool)) for tool in tools]
-        tools.append(model.context.tool())
-        ceiling += limit + model.references
+        tools.extend((model.context.tool(), skill_tool(model.context.playback)))
+        ceiling += limit + model.references + len(SPECIALTIES)
     graph = create_agent(
         model,
         tools=tools,

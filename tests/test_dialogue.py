@@ -18,7 +18,7 @@ if HAS_CHAIN:
     from langchain_core.language_models.fake_chat_models import (
         FakeMessagesListChatModel,
     )
-    from langchain_core.messages import AIMessage
+    from langchain_core.messages import AIMessage, ToolMessage, messages_to_dict
     from PIL import ImageFont
     from pydantic import Field
 
@@ -71,7 +71,7 @@ class DialogueTest(unittest.TestCase):
         self.assertEqual([m.type for m in model.seen[0]], ["system", "human"])
         self.assertTrue(model.seen[0][0].content.startswith(ROLE))
         packet = rows(model.seen[0])
-        self.assertEqual(packet[-1]["content"], [f"{run.TASK}\n{run.principles()}", "作品编号 A，时长 3.0 秒。"])
+        self.assertEqual(packet[-1]["content"], [f"{run.TASK}\n{run.principles()}", "作品编号 A，时长 3.0 秒。", *run.CORE.values()])
         self.assertEqual(len(model.seen), 1)
         self.assertEqual(history(self.session), [])
 
@@ -86,7 +86,44 @@ class DialogueTest(unittest.TestCase):
         with self.assertRaises(TypeError):
             run.opening(self.video, audience="信息学竞赛选手")
 
-    def test_only_discussion_can_receive_the_brief_and_it_preserves_the_first_impression(self):
+    def test_the_original_brief_can_reach_the_first_review_verbatim(self):
+        brief = '给刚入门的观众讲清楚“回声”。\n用两个人在山谷里对话。'
+        model = says('{"final":"first"}')
+        screen(self.batch, self.video, self.drawn, model=model, brief=brief)
+        first = rows(model.seen[0])[-1]["content"]
+        self.assertIn("创作委托原文\n" + brief, first)
+        other = says('{"pass":true}')
+        discuss(self.session, "next", model=other)
+        self.assertEqual(rows(other.seen[0])[1]["content"], first)
+
+    def test_older_discussions_gain_only_missing_skills_without_rewriting_the_review(self):
+        with patch.object(run, "CORE", {"review-film": run.CORE["review-film"]}):
+            self.first_review()
+        model = says('{"pass":true}')
+        discuss(self.session, "continue", model=model)
+        self.assertIn(run.CORE["review-concept"], rows(model.seen[0])[1]["content"])
+
+    def test_formerly_optional_concept_skill_is_not_inserted_twice(self):
+        with patch.object(run, "CORE", {"review-film": run.CORE["review-film"]}):
+            self.first_review()
+        archive = self.trial / "messages.json"
+        messages = json.loads(archive.read_bytes())
+        call = {"id": "concept", "name": "read_skill", "args": {"name": "review-concept"}}
+        messages[1:1] = messages_to_dict([
+            AIMessage(content="", tool_calls=[call]),
+            ToolMessage(content=run.CORE["review-concept"], name="read_skill", tool_call_id="concept"),
+        ])
+        archive.write_bytes(json.dumps(messages).encode())
+        before = archive.read_bytes()
+        model = says('{"pass":true}')
+        discuss(self.session, "continue", model=model, limit=0)
+        parts = [p for row in rows(model.seen[0]) for p in row["content"]]
+        for body in run.CORE.values():
+            self.assertEqual(parts.count(body), 1)
+        self.assertEqual(archive.read_bytes(), before)
+        self.assertEqual(read_review(self.session), "independent finding")
+
+    def test_adding_a_brief_later_preserves_the_first_impression(self):
         brief = "以下是委托原文。\n给竞赛选手讲一道题，画面里只出现棋子。"
         model = says('{"pass":true}')
         with self.assertRaises(ValueError):
@@ -230,6 +267,7 @@ class DialogueTest(unittest.TestCase):
         self.assertEqual(
             json.loads(out.getvalue()),
             {"review": "independent finding",
+             "skills": list(run.CORE),
              "reviewer": {"asked": "injected:Observer", "service": "injected", "model": "Observer"},
              "references": {"seen": {"R3": ["1–2.5 秒"]}, "searched": ["水面"]}},
         )

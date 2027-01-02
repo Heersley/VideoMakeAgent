@@ -18,11 +18,12 @@ from critic.harness import run_turn
 from critic.codex_isolated import NoAnswer
 from critic.inference import InferenceModel
 from critic.playback import Playback
-from critic.protocol import DEFAULT_ACTION_BUDGET, DIALOGUE, REFERENCE_BUDGET
+from critic.protocol import DEFAULT_ACTION_BUDGET, DIALOGUE, READ_SKILL, REFERENCE_BUDGET
 from critic.providers import SESSION_HOSTS
 from critic.references import looked_at, screening_tools, shelf
 from critic.screening import Film
 from critic.selection import SelectionError, env, explain, kept, load_env, resolve
+from critic.skills import CORE
 from tools.history import LOCAL, keep
 from tools.locate import PROJECT, digest, find, record
 from tools.render_text import make_screen_lookup
@@ -141,6 +142,14 @@ def _exchange(folder, message, limit, bridge, library=None):
             prior.extend(messages_from_dict(json.loads(turn)))
         store = MediaStore(folder, first=trial)
         result = json.loads((trial / "result.json").read_bytes())
+        # Complete older sessions in memory, keeping the version of each skill already read.
+        loaded = set(result.get("skills", ()))
+        if not CORE.keys() <= loaded:
+            loaded.update(c["args"]["name"] for m in prior for c in getattr(m, "tool_calls", ()) if c["name"] == READ_SKILL)
+            opening = prior[0].content
+            for name, body in CORE.items():
+                if name not in loaded and not any(p["text"].startswith(body.splitlines()[0] + "\n") for p in opening):
+                    opening.append({"type": "text", "text": body})
         limits = Limits(**result.get("limits", {}))
         bridge.references = REFERENCE_BUDGET if shelf(library) else 0
         with bridge.session():
@@ -192,6 +201,8 @@ def main():
     if args.review:
         first = json.loads((_trial(args.folder) / "result.json").read_bytes())
         result = {"review": read_review(args.folder), "reviewer": first.get("reviewer"), "references": looked_at(first.get("actions", []))}
+        if "skills" in first:
+            result["skills"] = first["skills"]
     elif args.history:
         result = history(args.folder)
     else:

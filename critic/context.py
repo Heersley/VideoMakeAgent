@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from functools import wraps
 
 from critic.evidence import evidence_id
-from critic.protocol import ACTION_NAMES, DEFAULT_ACTION_BUDGET, MANAGE, about_reference
+from critic.protocol import ACTION_NAMES, DEFAULT_ACTION_BUDGET, MANAGE, READ_SKILL, about_reference
 
 
 class CapacityError(ValueError):
@@ -51,6 +51,7 @@ class Window:
         self.folded = {}
         self.pinned = set()
         self.sizes = {}
+        self.skills = set()
         self.images = []
         self.media = []
         before = 0
@@ -66,6 +67,9 @@ class Window:
             (call,) = history[i - 1]["calls"]
             if row["name"] != call["name"] or call["name"] not in ACTION_NAMES:
                 raise ValueError("Unexpected evidence source")
+            if call["name"] == READ_SKILL:
+                self.skills.add(call["args"]["name"])
+                continue
             if call["name"] == MANAGE:
                 ack = self.check(**call["args"])
                 if json.loads(row["content"][0]) != ack:
